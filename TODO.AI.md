@@ -6,4 +6,4 @@
 - [x] Refresh the 13 `.claude/rules/` summaries against the current AI.md format and content.
 - [x] Complete the remaining implementation, server-page, documentation, and infrastructure audit against the current AI.md.
 - [x] Run the required containerized verification and provider workflow checks; fix failures.
-- [x] Use the documented Dockerfile.dev base for scheduled development-image builds.
+- [x] Build the standard commit-tag image on scheduled runs before building the devel image.

@@ -29,7 +29,7 @@ env:
 jobs:
   build-standard:
     runs-on: ubuntu-26.04
-    if: forgejo.event_name != 'schedule' && (forgejo.event_name != 'workflow_dispatch' || forgejo.ref == 'refs/heads/main')
+    if: forgejo.event_name != 'workflow_dispatch' || forgejo.ref == 'refs/heads/main'
     permissions:
       contents: read
       packages: write
@@ -162,7 +162,7 @@ jobs:
   build-devel:
     runs-on: ubuntu-26.04
     needs: [build-standard]
-    if: always() && (forgejo.event_name == 'schedule' || forgejo.event_name == 'workflow_dispatch' || forgejo.event_name == 'push') && forgejo.ref == 'refs/heads/main' && (needs.build-standard.result == 'success' || needs.build-standard.result == 'skipped')
+    if: (forgejo.event_name == 'schedule' || forgejo.event_name == 'workflow_dispatch' || forgejo.event_name == 'push') && forgejo.ref == 'refs/heads/main'
     permissions:
       contents: read
       packages: write
@@ -197,6 +197,7 @@ jobs:
           echo "IMAGE_NAME=$IMAGE_NAME" >> $FORGEJO_ENV
           echo "COMMIT_ID=$COMMIT_ID" >> $FORGEJO_ENV
           echo "VERSION=$COMMIT_ID" >> $FORGEJO_ENV
+          echo "BASE_IMAGE=${{ env.REGISTRY }}/${IMAGE_NAME}:${COMMIT_ID}" >> $FORGEJO_ENV
           # OFFICIAL_SITE (optional): site.txt wins; otherwise use repository secrets or leave empty
           if [ -f site.txt ]; then
             echo "OFFICIAL_SITE=$(cat site.txt)" >> $FORGEJO_ENV
@@ -217,6 +218,7 @@ jobs:
           provenance: false
           tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:devel
           build-args: |
+            BASE_IMAGE=${{ env.BASE_IMAGE }}
             BUILD_DATE=${{ env.BUILD_DATE }}
             BUILD_EPOCH=${{ env.BUILD_EPOCH }}
             COMMIT_ID=${{ env.COMMIT_ID }}
