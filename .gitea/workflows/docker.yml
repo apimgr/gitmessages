@@ -197,7 +197,6 @@ jobs:
           echo "IMAGE_NAME=$IMAGE_NAME" >> $GITEA_ENV
           echo "COMMIT_ID=$COMMIT_ID" >> $GITEA_ENV
           echo "VERSION=$COMMIT_ID" >> $GITEA_ENV
-          echo "BASE_IMAGE=${{ env.REGISTRY }}/${IMAGE_NAME}:${COMMIT_ID}" >> $GITEA_ENV
           # OFFICIAL_SITE (optional): site.txt wins; otherwise use repository secrets or leave empty
           if [ -f site.txt ]; then
             echo "OFFICIAL_SITE=$(cat site.txt)" >> $GITEA_ENV
@@ -218,7 +217,6 @@ jobs:
           provenance: false
           tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:devel
           build-args: |
-            BASE_IMAGE=${{ env.BASE_IMAGE }}
             BUILD_DATE=${{ env.BUILD_DATE }}
             BUILD_EPOCH=${{ env.BUILD_EPOCH }}
             COMMIT_ID=${{ env.COMMIT_ID }}
