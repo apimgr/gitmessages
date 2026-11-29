@@ -40,6 +40,7 @@ func TestScheduledBackupCreatesCumulativeDailyIncremental(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 	configuration := config.DefaultConfig()
 	configuration.Server.Backup.DiskThreshold = 100
+	configuration.Server.Backup.Retention.KeepWeekly = 1
 	configuration.Server.Backup.Retention.MaxTotalSize = "0"
 	directories := paths.Directories{Config: configDir, Data: dataDir, Backup: backupDir}
 	if err := runScheduledBackup(context.Background(), store, configuration, directories, false); err != nil {

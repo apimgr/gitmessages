@@ -3,6 +3,7 @@ package web
 import (
 	"bufio"
 	"bytes"
+	"encoding/binary"
 	"io"
 	"log/slog"
 	"net"
@@ -45,13 +46,16 @@ func debugMiddleware(next http.Handler) http.Handler {
 		if response.status >= http.StatusInternalServerError {
 			debugErrorCount.Add(1)
 		}
+		if successfulHealthRequest(r, response.status) {
+			return
+		}
 		attributes := []any{
 			"method", r.Method,
 			"path", r.URL.Path,
 			"status", response.status,
 			"duration_ms", duration.Milliseconds(),
 			"size", response.size,
-			"remote_addr", r.RemoteAddr,
+			"remote_addr", requestLogRemoteAddress(r),
 			"user_agent", r.UserAgent(),
 			"request_id", r.Header.Get("X-Request-ID"),
 		}
@@ -63,8 +67,66 @@ func debugMiddleware(next http.Handler) http.Handler {
 				"response_body_truncated", response.truncated,
 			)
 		}
+		if isHealthEndpoint(r.URL.Path) && response.status >= http.StatusMultipleChoices {
+			slog.Error("request", attributes...)
+			return
+		}
 		slog.Debug("request", attributes...)
 	})
+}
+
+func requestLogRemoteAddress(r *http.Request) string {
+	if !requestIsTorTransport(r) {
+		return r.RemoteAddr
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	address := net.ParseIP(host)
+	if address == nil || address.To4() != nil {
+		return "tor"
+	}
+	bytes := address.To16()
+	if bytes == nil {
+		return "tor"
+	}
+	circuitID := binary.BigEndian.Uint32(bytes[12:])
+	return "tor:" + strconv.FormatUint(uint64(circuitID), 10)
+}
+
+func accessLogMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if mode.IsDebugEnabled() {
+			next.ServeHTTP(w, r)
+			return
+		}
+		started := time.Now()
+		response := &debugLoggingResponseWriter{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(response, r)
+		if successfulHealthRequest(r, response.status) {
+			return
+		}
+		attributes := []any{"status", response.status, "duration_ms", time.Since(started).Milliseconds()}
+		if mode.IsDevelopment() || mode.Get() == mode.Debug {
+			attributes = append([]any{"method", r.Method, "path", r.URL.Path}, attributes...)
+		}
+		if isHealthEndpoint(r.URL.Path) && response.status >= http.StatusMultipleChoices {
+			slog.Error("request", attributes...)
+			return
+		}
+		slog.Info("request", attributes...)
+	})
+}
+
+func successfulHealthRequest(r *http.Request, status int) bool {
+	if r.Method != http.MethodGet || status < http.StatusOK || status >= http.StatusMultipleChoices {
+		return false
+	}
+	path := r.URL.Path
+	return path == "/server/healthz" || path == "/server/healthz.txt" || path == "/healthz" ||
+		path == "/api/healthz" || path == "/api/healthz.txt" ||
+		(strings.HasPrefix(path, "/api/") && (strings.HasSuffix(path, "/server/healthz") || strings.HasSuffix(path, "/server/healthz.txt")))
 }
 
 type debugLoggingResponseWriter struct {

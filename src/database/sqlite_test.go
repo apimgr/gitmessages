@@ -59,6 +59,59 @@ func TestOpenSQLiteSchemaPermissionsAndTransactions(t *testing.T) {
 	}
 }
 
+func TestEnsureServerStateDoesNotExtendExistingValue(t *testing.T) {
+	store, err := OpenSQLite(filepath.Join(projectTestDir(t), "state.db"), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	ctx := context.Background()
+	first, err := store.EnsureServerState(ctx, "owner_cookie_legacy_window", `{"started_at":"2026-01-01T00:00:00Z","expires_at":"2027-01-01T00:00:00Z"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := store.EnsureServerState(ctx, "owner_cookie_legacy_window", `{"started_at":"2026-02-01T00:00:00Z","expires_at":"2027-02-01T00:00:00Z"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second != first {
+		t.Fatalf("existing state changed from %q to %q", first, second)
+	}
+}
+
+func TestEnsureSchemaMigratesRateLimitSlidingWindowFields(t *testing.T) {
+	store, err := OpenSQLite(filepath.Join(projectTestDir(t), "rate-limits.db"), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	ctx := context.Background()
+	if err := store.Write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO rate_limits(key,count,window_start,updated_at) VALUES('legacy',7,100,100)`); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE rate_limits DROP COLUMN prev_count`); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `ALTER TABLE rate_limits DROP COLUMN window_seconds`)
+		return err
+	}); err != nil {
+		t.Fatalf("prepare legacy rate limit schema: %v", err)
+	}
+	for range 2 {
+		if err := store.EnsureSchema(ctx); err != nil {
+			t.Fatalf("migrate rate limit schema: %v", err)
+		}
+	}
+	var count, previous, windowSeconds int
+	if err := store.Read().QueryRowContext(ctx, `SELECT count,prev_count,window_seconds FROM rate_limits WHERE key='legacy'`).Scan(&count, &previous, &windowSeconds); err != nil {
+		t.Fatal(err)
+	}
+	if count != 7 || previous != 0 || windowSeconds != 60 {
+		t.Fatalf("migrated counters = %d, %d and %d seconds; want 7, 0 and 60", count, previous, windowSeconds)
+	}
+}
+
 func TestEnsureSchemaMigratesAppSecretVersionAndCreatesRevocations(t *testing.T) {
 	store, err := OpenSQLite(filepath.Join(projectTestDir(t), "server.db"), 1)
 	if err != nil {

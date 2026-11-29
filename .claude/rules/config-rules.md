@@ -19,5 +19,23 @@
 - Keep secrets in `secrets.yml`; ordinary settings belong in `server.yml` or their documented `yaml.d/` area file.
 - Mode and debug flag are independent; explicit flags and environment values follow the specified precedence.
 - Config changes must be atomic, validated, and safely reloaded according to the setting's contract.
+- The built-in daily maintenance task runs at 00:00 UTC regardless of the scheduler's configured timezone.
+
+## KEY DECISIONS (pre-answered)
+
+| Question | Answer | Spec Reference |
+|----------|--------|----------------|
+| Configuration? | Configuration files are the sole source of configuration; secrets remain separate. | PART 5, 6, 12. |
+
+## TERMINOLOGY
+
+| Term | Meaning |
+|------|---------|
+| Specification | The current requirements in AI.md. |
+| Product behavior | The requirements in IDEA.md. |
+
+## QUICK REFERENCE
+
+Validate canonical settings, preserve precedence, and apply the documented reload behavior.
 
 For complete details, see AI.md PART 5, 6, 12.

@@ -80,3 +80,20 @@ func TestConsentBannerAndServerSideChoices(t *testing.T) {
 		}
 	}
 }
+
+func TestAnonymizedAuditIPUsesTorCircuitIdentity(t *testing.T) {
+	cfg := config.Get()
+	previous := cfg.Server.Tor.OnionAddress
+	cfg.Server.Tor.OnionAddress = strings.Repeat("a", 56) + ".onion"
+	t.Cleanup(func() { cfg.Server.Tor.OnionAddress = previous })
+
+	request := httptest.NewRequest(http.MethodGet, "http://"+cfg.Server.Tor.OnionAddress+"/", nil)
+	request.RemoteAddr = "[fc00::1234:5678]:54321"
+	if got := anonymizedAuditIP(request); got != "tor:305419896" {
+		t.Fatalf("anonymizedAuditIP() for Tor request = %q, want tor:305419896", got)
+	}
+	request.RemoteAddr = "127.0.0.1:9050"
+	if got := anonymizedAuditIP(request); got != "tor" {
+		t.Fatalf("anonymizedAuditIP() without circuit export = %q, want tor", got)
+	}
+}

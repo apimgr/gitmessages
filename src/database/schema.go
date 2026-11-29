@@ -1,6 +1,11 @@
 package database
 
 var schemaStatements = []string{
+	`CREATE TABLE IF NOT EXISTS server_state (
+		key TEXT PRIMARY KEY,
+		value TEXT NOT NULL,
+		updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+	)`,
 	`CREATE TABLE IF NOT EXISTS app_secrets (
 		name TEXT PRIMARY KEY,
 		value TEXT NOT NULL,
@@ -17,7 +22,9 @@ var schemaStatements = []string{
 	`CREATE TABLE IF NOT EXISTS rate_limits (
 		key TEXT PRIMARY KEY,
 		count INTEGER NOT NULL DEFAULT 1,
+		prev_count INTEGER NOT NULL DEFAULT 0,
 		window_start INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+		window_seconds INTEGER NOT NULL DEFAULT 60,
 		updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_rate_limits_window ON rate_limits(window_start)`,

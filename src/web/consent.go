@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"html/template"
 	"log/slog"
-	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -55,7 +55,7 @@ func recordConsentUpdated(ctx context.Context, r *http.Request, consentType stri
 
 func consentActor(r *http.Request) map[string]string {
 	if store := currentAuthStore(); store != nil {
-		if cookie := ownerCookieFromRequest(r); cookie != nil {
+		if cookie := ownerCookieFromRequest(r, store); cookie != nil {
 			if identity, err := store.Authenticate(r.Context(), cookie.Value); err == nil && identity.Kind == "primary" {
 				return map[string]string{"type": "owner", "id": identity.OwnerID}
 			}
@@ -88,29 +88,26 @@ func writeComplianceEvent(ctx context.Context, action string, event map[string]a
 }
 
 func anonymizedAuditIP(r *http.Request) string {
-	_, host, _ := GetURLVars(r)
-	if onion := config.Get().Server.Tor.OnionAddress; onion != "" && strings.EqualFold(host, onion) {
-		return "tor"
+	if requestIsTorTransport(r) {
+		return requestLogRemoteAddress(r)
 	}
+	_, host, _ := GetURLVars(r)
 	if i2p := config.Get().Server.I2P.B32Address; i2p != "" && strings.EqualFold(host, i2p) {
 		return "i2p"
 	}
-	remote, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		remote = r.RemoteAddr
-	}
-	ip := net.ParseIP(remote)
-	if ip == nil {
+	ip, ok := parseClientIP(r.RemoteAddr)
+	if !ok {
 		return ""
 	}
-	if ipv4 := ip.To4(); ipv4 != nil {
-		return net.IPv4(ipv4[0], ipv4[1], ipv4[2], 0).String()
+	if ip.Is4() {
+		ipv4 := ip.As4()
+		return fmt.Sprintf("%d.%d.%d.0", ipv4[0], ipv4[1], ipv4[2])
 	}
-	masked := ip.To16()
+	masked := ip.As16()
 	for index := 6; index < len(masked); index++ {
 		masked[index] = 0
 	}
-	return masked.String()
+	return netip.AddrFrom16(masked).String()
 }
 
 func nullableAuditIP(value string) any {

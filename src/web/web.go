@@ -3,10 +3,13 @@ package web
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	cryptorand "crypto/rand"
+	"crypto/sha256"
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"expvar"
 	"fmt"
 	"html"
@@ -81,6 +84,11 @@ var (
 	pendingRequestHours     = make(map[int64]int64)
 	rateLimitCounter        cache.Counter
 	rateLimitCounterMu      sync.RWMutex
+	rateLimitDatabase       *database.Store
+	rateLimitSecret         []byte
+	rateLimitDatabaseMu     sync.RWMutex
+	rateLimitFallbackActive atomic.Bool
+	rateLimitFallbackWarn   sync.Once
 	copyCodeSequence        atomic.Uint64
 	debugRequestCount       = expvar.NewInt("requests_total")
 	debugRequestSeconds     = expvar.NewFloat("requests_duration_seconds")
@@ -184,6 +192,7 @@ func Handler(version string, commit ...string) http.Handler {
 		handler = exporter.Middleware(handler)
 	}
 	handler = debugMiddleware(handler)
+	handler = accessLogMiddleware(handler)
 	handler = privacySignalMiddleware(handler)
 	handler = maintenanceMiddleware(handler)
 	return requestStatsMiddleware(RecoverMiddleware(handler))
@@ -322,6 +331,63 @@ func ConfigureRateLimitCache(counter cache.Counter) {
 	rateLimitCounterMu.Lock()
 	rateLimitCounter = counter
 	rateLimitCounterMu.Unlock()
+	if counter == nil {
+		rateLimitFallbackActive.Store(false)
+	}
+}
+
+// ConfigurePersistentRateLimit selects the database counter and its keyed identity digest.
+func ConfigurePersistentRateLimit(store *database.Store, secret []byte) {
+	rateLimitDatabaseMu.Lock()
+	rateLimitDatabase = store
+	rateLimitSecret = append([]byte(nil), secret...)
+	rateLimitDatabaseMu.Unlock()
+	if store == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	snapshots, err := store.RateLimitSnapshots(ctx, time.Now(), 4096)
+	cancel()
+	if err != nil {
+		slog.Warn("load rate limit fallback snapshot", "error", err)
+		return
+	}
+	limits.Lock()
+	limits.clients = make(map[string]clientWindow, len(snapshots))
+	for _, snapshot := range snapshots {
+		if snapshot.Key == "" || snapshot.WindowSeconds <= 0 {
+			continue
+		}
+		limits.clients[snapshot.Key] = clientWindow{
+			started:  time.Unix(snapshot.WindowStart, 0).UTC(),
+			count:    snapshot.Count,
+			previous: snapshot.PreviousCount,
+			window:   time.Duration(snapshot.WindowSeconds) * time.Second,
+			updated:  time.Unix(snapshot.UpdatedAt, 0).UTC(),
+		}
+	}
+	limits.Unlock()
+}
+
+func configuredRateLimitCounter() cache.Counter {
+	rateLimitCounterMu.RLock()
+	defer rateLimitCounterMu.RUnlock()
+	return rateLimitCounter
+}
+
+func rateLimitCounterKey(identity, endpoint string) (string, bool) {
+	rateLimitDatabaseMu.RLock()
+	secret := append([]byte(nil), rateLimitSecret...)
+	rateLimitDatabaseMu.RUnlock()
+	if len(secret) < 32 {
+		digest := sha256.Sum256([]byte(identity + "\x00" + endpoint))
+		return "rate-limit:" + hex.EncodeToString(digest[:]), false
+	}
+	mac := hmac.New(sha256.New, secret)
+	_, _ = mac.Write([]byte(identity))
+	_, _ = mac.Write([]byte{0})
+	_, _ = mac.Write([]byte(endpoint))
+	return "rate-limit:" + hex.EncodeToString(mac.Sum(nil)), true
 }
 
 // ConfigureSchedulerMetrics connects task execution events to the active exporter.
@@ -605,12 +671,13 @@ func secureHeaders(next http.Handler) http.Handler {
 		for _, source := range strings.Fields(trackingImage) {
 			imageSources += " " + source
 		}
-		csp := "default-src 'self'; style-src 'self'; font-src 'self' data: https:; script-src " + scriptSources + "; frame-src " + frameSources + "; connect-src " + connectSources + "; img-src " + imageSources + "; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
+		csp := "default-src 'self'; style-src 'self'; font-src 'self' data: https:; script-src " + scriptSources + "; frame-src " + frameSources + "; connect-src " + connectSources + "; img-src " + imageSources + "; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'; report-to default; report-uri " + BuildURL(r, APIBasePath()+"/server/reports/csp")
 		if requestIsSecure(r) {
 			csp += "; upgrade-insecure-requests"
 		}
 		w.Header().Set("Content-Security-Policy", csp)
 		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), usb=(), payment=(), accelerometer=(), gyroscope=(), magnetometer=(), midi=(), display-capture=()")
+		setReportingHeaders(w, r)
 		if requestIsSecure(r) {
 			w.Header().Set("Strict-Transport-Security", "max-age=63072000; includeSubDomains; preload")
 		}
@@ -630,8 +697,11 @@ func newRequestID() string {
 }
 
 type clientWindow struct {
-	started time.Time
-	count   int
+	started  time.Time
+	count    int
+	previous int
+	window   time.Duration
+	updated  time.Time
 }
 
 var limits = struct {
@@ -646,63 +716,177 @@ func rateLimit(next http.Handler) http.Handler {
 			return
 		}
 		ip := requestClientIP(r)
+		identity := rateIdentity(r, ip)
+		class, bucket := requestRateLimitBucket(r)
+		key, keyed := rateLimitCounterKey(identity, class)
+		globalKey, globalKeyed := rateLimitCounterKey(identity, "global")
+		if !keyed || !globalKeyed {
+			writeRateLimitError(w, r, time.Minute)
+			return
+		}
 		rateLimitCounterMu.RLock()
 		counter := rateLimitCounter
 		rateLimitCounterMu.RUnlock()
-		if counter != nil {
-			started := time.Now()
-			count, err := counter.Increment(r.Context(), "rate-limit:"+ip, time.Minute)
-			if mode.IsDebugEnabled() && config.Get().Server.Debug.LogCache {
-				slog.Debug("cache",
-					"operation", "increment",
-					"namespace", "rate-limit",
-					"hit", count > 1 && err == nil,
-					"duration_us", time.Since(started).Microseconds(),
-					"error", err != nil,
-				)
-			}
-			if err == nil {
-				metricsExporterMu.RLock()
-				exporter := activeMetricsExporter
-				metricsExporterMu.RUnlock()
-				if exporter != nil {
-					exporter.ObserveCacheOperation("rate_limit", count > 1, counter.Stats())
-				}
-				if count > 120 {
-					writeError(w, r, http.StatusTooManyRequests, "RATE_LIMITED", tr(r, "api.rate_limited"))
-					return
-				}
-				next.ServeHTTP(w, r)
-				return
-			}
-		}
-		now := time.Now()
-		limits.Lock()
-		window, exists := limits.clients[ip]
-		if !exists && len(limits.clients) >= 4096 {
-			for key, current := range limits.clients {
-				if now.Sub(current.started) >= time.Minute {
-					delete(limits.clients, key)
-				}
-			}
-		}
-		if !exists && len(limits.clients) >= 4096 {
-			limits.Unlock()
-			writeError(w, r, http.StatusTooManyRequests, "RATE_LIMITED", tr(r, "api.rate_limited"))
+		allowed, retry, err := incrementRateLimit(r, counter, key, bucket.Requests, time.Duration(bucket.Window)*time.Second)
+		if err != nil || !allowed {
+			writeRateLimitError(w, r, retry)
 			return
 		}
-		if !exists || now.Sub(window.started) >= time.Minute {
-			window = clientWindow{started: now}
+		globalLimit := config.Get().Server.RateLimit.GlobalBurst
+		if globalLimit <= 0 {
+			globalLimit = 240
 		}
-		window.count++
-		limits.clients[ip] = window
-		limits.Unlock()
-		if window.count > 120 {
-			writeError(w, r, http.StatusTooManyRequests, "RATE_LIMITED", tr(r, "api.rate_limited"))
+		allowed, retry, err = incrementRateLimit(r, counter, globalKey, globalLimit, time.Minute)
+		if err != nil || !allowed {
+			writeRateLimitError(w, r, retry)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func requestRateLimitBucket(r *http.Request) (string, config.RateLimitBucketConfig) {
+	settings := config.Get().Server.RateLimit
+	if r != nil && r.URL != nil && (r.URL.Path == "/healthz" || strings.HasSuffix(r.URL.Path, "/server/healthz")) {
+		bucket := settings.Health
+		if bucket.Requests <= 0 || bucket.Window <= 0 {
+			bucket = config.RateLimitBucketConfig{Requests: 120, Window: 60}
+		}
+		return "health", bucket
+	}
+	if r != nil && (r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions) {
+		bucket := settings.Read
+		if bucket.Requests <= 0 || bucket.Window <= 0 {
+			bucket = config.RateLimitBucketConfig{Requests: 120, Window: 60}
+		}
+		return "read", bucket
+	}
+	bucket := settings.Write
+	if bucket.Requests <= 0 || bucket.Window <= 0 {
+		bucket = config.RateLimitBucketConfig{Requests: 10, Window: 60}
+	}
+	return "write", bucket
+}
+
+func incrementRateLimit(r *http.Request, counter cache.Counter, key string, limit int, window time.Duration) (bool, time.Duration, error) {
+	if limit <= 0 || window <= 0 {
+		return false, time.Second, fmt.Errorf("invalid rate limit configuration")
+	}
+	externalFailed := false
+	if counter != nil {
+		if sliding, ok := counter.(cache.SlidingCounter); ok {
+			started := time.Now()
+			allowed, retry, err := sliding.IncrementSliding(r.Context(), key, window, limit, started)
+			if mode.IsDebugEnabled() && config.Get().Server.Debug.LogCache {
+				slog.Debug("cache", "operation", "increment", "namespace", "rate-limit", "hit", !allowed && err == nil, "duration_us", time.Since(started).Microseconds(), "error", err != nil)
+			}
+			if err == nil {
+				rateLimitFallbackActive.Store(false)
+				persistRateLimitMirror(r, key, limit, window)
+				_, _, _ = incrementMemoryRateLimit(key, limit, window, started)
+				metricsExporterMu.RLock()
+				exporter := activeMetricsExporter
+				metricsExporterMu.RUnlock()
+				if exporter != nil {
+					exporter.ObserveCacheOperation("rate_limit", !allowed, counter.Stats())
+				}
+				return allowed, retry, nil
+			}
+			externalFailed = true
+			rateLimitFallbackActive.Store(true)
+			rateLimitFallbackWarn.Do(func() { slog.Warn("external rate limit cache unavailable; using process fallback") })
+		}
+	}
+	rateLimitDatabaseMu.RLock()
+	store := rateLimitDatabase
+	rateLimitDatabaseMu.RUnlock()
+	if store != nil {
+		allowed, retry, err := store.IncrementRateLimit(r.Context(), key, window, limit, time.Now())
+		if err == nil {
+			if externalFailed {
+				return incrementMemoryRateLimit(key, limit, window, time.Now())
+			}
+			_, _, _ = incrementMemoryRateLimit(key, limit, window, time.Now())
+			rateLimitFallbackActive.Store(false)
+			return allowed, retry, nil
+		}
+	}
+	if externalFailed {
+		persistRateLimitMirror(r, key, limit, window)
+	}
+	return incrementMemoryRateLimit(key, limit, window, time.Now())
+}
+
+func persistRateLimitMirror(r *http.Request, key string, limit int, window time.Duration) {
+	rateLimitDatabaseMu.RLock()
+	store := rateLimitDatabase
+	rateLimitDatabaseMu.RUnlock()
+	if store == nil {
+		return
+	}
+	if _, _, err := store.IncrementRateLimit(r.Context(), key, window, limit, time.Now()); err != nil {
+		rateLimitFallbackWarn.Do(func() { slog.Warn("persist external rate limit counter", "error", err) })
+	}
+}
+
+func incrementMemoryRateLimit(key string, limit int, window time.Duration, now time.Time) (bool, time.Duration, error) {
+	limits.Lock()
+	defer limits.Unlock()
+	current, exists := limits.clients[key]
+	if !exists && len(limits.clients) >= 4096 {
+		for candidate, value := range limits.clients {
+			if now.Sub(value.updated) >= 48*time.Hour {
+				delete(limits.clients, candidate)
+			}
+		}
+		if len(limits.clients) >= 4096 {
+			return false, time.Second, errors.New("in-memory rate limit counter capacity reached")
+		}
+	}
+	windowSeconds := window.Seconds()
+	windowLength := int64(window / time.Second)
+	windowStart := now
+	if windowLength > 0 {
+		unixNow := now.Unix()
+		windowStart = time.Unix(unixNow-unixNow%windowLength, 0).UTC()
+	}
+	if !exists || current.window != window {
+		current = clientWindow{started: windowStart, window: window}
+	} else if current.started.Before(windowStart) {
+		if current.started.Add(window).Equal(windowStart) {
+			current.previous = current.count
+		} else {
+			current.previous = 0
+		}
+		current.count = 0
+		current.started = windowStart
+	}
+	current.count++
+	current.window = window
+	current.updated = now
+	limits.clients[key] = current
+	elapsed := now.Sub(current.started).Seconds()
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	if elapsed > windowSeconds {
+		elapsed = windowSeconds
+	}
+	weighted := float64(current.previous)*(1-elapsed/windowSeconds) + float64(current.count)
+	remaining := window - now.Sub(current.started)
+	if remaining < time.Second {
+		remaining = time.Second
+	}
+	return weighted <= float64(limit), remaining, nil
+}
+
+func writeRateLimitError(w http.ResponseWriter, r *http.Request, retry time.Duration) {
+	w.Header().Set("Retry-After", database.RetryAfterSeconds(retry))
+	if isBrowserReportPath(r.URL.Path) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		return
+	}
+	writeError(w, r, http.StatusTooManyRequests, "RATE_LIMITED", tr(r, "api.rate_limited"))
 }
 
 func writeJSON(w http.ResponseWriter, r *http.Request, status int, value any) {

@@ -330,7 +330,16 @@ func sitemapXML(w http.ResponseWriter, r *http.Request) {
 	if maxURLs <= 0 || maxURLs > 50000 {
 		maxURLs = 50000
 	}
+	registeredPages := make(map[string]struct{})
+	for _, hub := range []string{"/server/preferences", "/server/help"} {
+		for _, page := range registeredServerPages(hub) {
+			registeredPages[page.Path] = struct{}{}
+		}
+	}
 	for _, page := range publicSitemapPages {
+		if _, excluded := registeredPages[page.path]; excluded {
+			continue
+		}
 		if !robotsAllowsPath(page.path, allow, deny) {
 			continue
 		}

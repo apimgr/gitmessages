@@ -9,9 +9,9 @@ import (
 	"time"
 )
 
-var localCacheTables = []string{"app_secrets", "app_secret_revocations", "rate_limits", "audit_log", "owners", "api_tokens", "captcha_challenges", "security_reports", "scheduler_tasks", "scheduler_history", "security_thanks", "pgp_key_metadata", "backups"}
+var localCacheTables = []string{"server_state", "app_secrets", "app_secret_revocations", "audit_log", "owners", "api_tokens", "captcha_challenges", "security_reports", "scheduler_tasks", "scheduler_history", "security_thanks", "pgp_key_metadata", "backups"}
 
-var localCachePrimaryKeys = map[string][]string{"app_secrets": {"name"}, "app_secret_revocations": {"name", "version", "node_id"}, "rate_limits": {"key"}, "audit_log": {"id"}, "owners": {"id"}, "api_tokens": {"id"}, "captcha_challenges": {"id"}, "security_reports": {"tracking_id"}, "scheduler_tasks": {"id"}, "scheduler_history": {"id"}, "security_thanks": {"tracking_id"}, "pgp_key_metadata": {"id"}, "backups": {"id"}}
+var localCachePrimaryKeys = map[string][]string{"server_state": {"key"}, "app_secrets": {"name"}, "app_secret_revocations": {"name", "version", "node_id"}, "audit_log": {"id"}, "owners": {"id"}, "api_tokens": {"id"}, "captcha_challenges": {"id"}, "security_reports": {"tracking_id"}, "scheduler_tasks": {"id"}, "scheduler_history": {"id"}, "security_thanks": {"tracking_id"}, "pgp_key_metadata": {"id"}, "backups": {"id"}}
 
 type cacheSyncFailure struct {
 	remote bool

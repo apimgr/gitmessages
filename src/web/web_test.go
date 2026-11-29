@@ -305,10 +305,15 @@ func TestServerPageShellAndRegisteredPages(t *testing.T) {
 	handler := Handler("test-version")
 	paths := []string{
 		"/", "/types", "/templates", "/builder",
-		"/server/about", "/server/help", "/server/help/mcp", "/server/privacy", "/server/terms",
-		"/server/preferences", "/server/preferences/sync", "/server/preferences/tokens", "/server/healthz",
+		"/server/about", "/server/help", "/server/privacy", "/server/terms",
+		"/server/preferences", "/server/healthz",
 		"/server/security", "/server/security/policy", "/server/security/thanks", "/server/dpo",
 		"/server/contact", "/server/docs/swagger", "/server/docs/graphql",
+	}
+	for _, hub := range []string{"/server/preferences", "/server/help"} {
+		for _, page := range registeredServerPages(hub) {
+			paths = append(paths, page.Path)
+		}
 	}
 	for _, path := range paths {
 		t.Run(path, func(t *testing.T) {
@@ -366,7 +371,7 @@ func TestServerPageShellAndRegisteredPages(t *testing.T) {
 	for _, hub := range []string{"/server/preferences", "/server/help"} {
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, webTestRequest(http.MethodGet, hub, nil))
-		for _, entry := range serverPageRegistry(hub) {
+		for _, entry := range registeredServerPages(hub) {
 			if got := strings.Count(recorder.Body.String(), `class="hub-link" href="`+entry.Path+`"`); got != 1 {
 				t.Errorf("hub %s links registered page %s %d times, want once", hub, entry.Path, got)
 			}
@@ -402,7 +407,7 @@ func TestServerPageShellAndRegisteredPages(t *testing.T) {
 	if err := json.Unmarshal(helpAPI.Body.Bytes(), &helpResponse); err != nil {
 		t.Fatalf("decode help API response: %v", err)
 	}
-	for _, entry := range serverPageRegistry("/server/help") {
+	for _, entry := range registeredServerPages("/server/help") {
 		found := false
 		for _, page := range helpResponse.Data.Pages {
 			found = found || page.Path == entry.Path

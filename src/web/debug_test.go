@@ -1,8 +1,10 @@
 package web
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +13,180 @@ import (
 	"github.com/apimgr/gitmessages/src/config"
 	"github.com/apimgr/gitmessages/src/mode"
 )
+
+func TestAccessLogMiddlewareUsesModeAppropriateFields(t *testing.T) {
+	previousMode := mode.Get()
+	previousDebug := mode.IsDebugEnabled()
+	previousLogger := slog.Default()
+	t.Cleanup(func() {
+		mode.Set(previousMode)
+		mode.SetDebugEnabled(previousDebug)
+		slog.SetDefault(previousLogger)
+	})
+	mode.SetDebugEnabled(false)
+	for _, test := range []struct {
+		name string
+		mode mode.Mode
+		path string
+		want []string
+		omit []string
+	}{{
+		name: "development",
+		mode: mode.Development,
+		path: "/api/v1/types",
+		want: []string{"method=GET", "path=/api/v1/types", "status=204", "duration_ms="},
+		omit: []string{"authorization", "request_body"},
+	}, {
+		name: "debug mode with diagnostics disabled",
+		mode: mode.Debug,
+		path: "/api/v1/types",
+		want: []string{"method=GET", "path=/api/v1/types", "status=204", "duration_ms="},
+		omit: []string{"authorization", "request_body"},
+	}, {
+		name: "production",
+		mode: mode.Production,
+		path: "/api/v1/types",
+		want: []string{"status=204", "duration_ms="},
+		omit: []string{"method=", "path=", "authorization", "request_body"},
+	}} {
+		t.Run(test.name, func(t *testing.T) {
+			mode.Set(test.mode)
+			var output bytes.Buffer
+			slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+			request := httptest.NewRequest(http.MethodGet, test.path, nil)
+			request.Header.Set("Authorization", "Bearer private-token")
+			response := httptest.NewRecorder()
+			accessLogMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNoContent)
+			})).ServeHTTP(response, request)
+			for _, field := range test.want {
+				if !strings.Contains(output.String(), field) {
+					t.Errorf("access log missing %q: %s", field, output.String())
+				}
+			}
+			for _, field := range test.omit {
+				if strings.Contains(output.String(), field) {
+					t.Errorf("access log unexpectedly contains %q: %s", field, output.String())
+				}
+			}
+		})
+	}
+}
+
+func TestSuccessfulHealthRequestsStayOutOfRequestLogsInEveryMode(t *testing.T) {
+	previousMode := mode.Get()
+	previousDebug := mode.IsDebugEnabled()
+	previousLogger := slog.Default()
+	t.Cleanup(func() {
+		mode.Set(previousMode)
+		mode.SetDebugEnabled(previousDebug)
+		slog.SetDefault(previousLogger)
+	})
+	for _, test := range []struct {
+		name  string
+		mode  mode.Mode
+		debug bool
+		path  string
+	}{{
+		name: "production",
+		mode: mode.Production,
+		path: "/server/healthz",
+	}, {
+		name: "development",
+		mode: mode.Development,
+		path: "/api/v1/server/healthz",
+	}, {
+		name: "plain text API representation",
+		mode: mode.Production,
+		path: "/api/healthz.txt",
+	}, {
+		name:  "debug mode",
+		mode:  mode.Debug,
+		debug: true,
+		path:  "/api/healthz",
+	}, {
+		name:  "production with debug enabled",
+		mode:  mode.Production,
+		debug: true,
+		path:  "/healthz",
+	}} {
+		t.Run(test.name, func(t *testing.T) {
+			mode.Set(test.mode)
+			mode.SetDebugEnabled(test.debug)
+			var output bytes.Buffer
+			slog.SetDefault(slog.New(slog.NewTextHandler(&output, &slog.HandlerOptions{Level: slog.LevelDebug})))
+			request := httptest.NewRequest(http.MethodGet, test.path, nil)
+			response := httptest.NewRecorder()
+			handler := debugMiddleware(accessLogMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNoContent)
+			})))
+			handler.ServeHTTP(response, request)
+			if response.Code != http.StatusNoContent {
+				t.Fatalf("health request returned %d", response.Code)
+			}
+			if output.Len() != 0 {
+				t.Errorf("successful health request was logged: %s", output.String())
+			}
+		})
+	}
+}
+
+func TestFailedHealthRequestsAreLoggedAsErrors(t *testing.T) {
+	previousMode := mode.Get()
+	previousDebug := mode.IsDebugEnabled()
+	previousLogger := slog.Default()
+	t.Cleanup(func() {
+		mode.Set(previousMode)
+		mode.SetDebugEnabled(previousDebug)
+		slog.SetDefault(previousLogger)
+	})
+	for _, test := range []struct {
+		name  string
+		debug bool
+	}{{name: "production"}, {name: "debug", debug: true}} {
+		t.Run(test.name, func(t *testing.T) {
+			mode.Set(mode.Production)
+			mode.SetDebugEnabled(test.debug)
+			var output bytes.Buffer
+			slog.SetDefault(slog.New(slog.NewTextHandler(&output, &slog.HandlerOptions{Level: slog.LevelDebug})))
+			request := httptest.NewRequest(http.MethodGet, "/api/v1/server/healthz", nil)
+			response := httptest.NewRecorder()
+			handler := debugMiddleware(accessLogMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			})))
+			handler.ServeHTTP(response, request)
+			if !strings.Contains(output.String(), "level=ERROR") || !strings.Contains(output.String(), "status=503") {
+				t.Errorf("failed health request was not logged as an error: %s", output.String())
+			}
+		})
+	}
+}
+
+func TestRequestLogRemoteAddressUsesTorCircuitIdentity(t *testing.T) {
+	configuration := config.Get()
+	previous := configuration.Server.Tor.OnionAddress
+	configuration.Server.Tor.OnionAddress = strings.Repeat("a", 56) + ".onion"
+	t.Cleanup(func() { configuration.Server.Tor.OnionAddress = previous })
+	torRequest := httptest.NewRequest(http.MethodGet, "http://"+configuration.Server.Tor.OnionAddress+"/", nil)
+	torRequest.RemoteAddr = "[fc00::1234:5678]:54321"
+	if got := requestLogRemoteAddress(torRequest); got != "tor:305419896" {
+		t.Errorf("Tor remote address = %q, want circuit identity tor:305419896", got)
+	}
+	torRequest.RemoteAddr = "127.0.0.1:54321"
+	if got := requestLogRemoteAddress(torRequest); got != "tor" {
+		t.Errorf("Tor remote address without exported circuit ID = %q, want tor", got)
+	}
+	clearnetRequest := httptest.NewRequest(http.MethodGet, "http://messages.example.test/", nil)
+	clearnetRequest.RemoteAddr = "192.0.2.20:54321"
+	if got := requestLogRemoteAddress(clearnetRequest); got != clearnetRequest.RemoteAddr {
+		t.Errorf("clearnet remote address = %q, want %q", got, clearnetRequest.RemoteAddr)
+	}
+	spoofedRequest := httptest.NewRequest(http.MethodGet, "http://"+configuration.Server.Tor.OnionAddress+"/", nil)
+	spoofedRequest.RemoteAddr = "203.0.113.20:54321"
+	if got := requestLogRemoteAddress(spoofedRequest); got != spoofedRequest.RemoteAddr {
+		t.Errorf("clearnet request with onion Host logged as %q, want its peer address %q", got, spoofedRequest.RemoteAddr)
+	}
+}
 
 func TestDebugEndpointsRequireExplicitEnablementAndOperatorToken(t *testing.T) {
 	store := tokenRouteStore(t)

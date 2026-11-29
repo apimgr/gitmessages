@@ -17,7 +17,25 @@
 ## Key rules
 
 - Pages and error pages share the required landmarks, one H1, skip links, header, footer, and route-aware metadata.
+- The same enabled page registry drives hub links, sitemap exclusions, and help JSON page lists.
 - Preferences, token delivery, consent, privacy, security, Swagger, and GraphiQL follow their dedicated contracts.
 - Service-worker caching is limited to explicitly public, visitor-consistent pages and approved assets.
+
+## KEY DECISIONS (pre-answered)
+
+| Question | Answer | Spec Reference |
+|----------|--------|----------------|
+| Server rendering? | Required flows work without JavaScript and use the shared server page shell. | PART 16. |
+
+## TERMINOLOGY
+
+| Term | Meaning |
+|------|---------|
+| Specification | The current requirements in AI.md. |
+| Product behavior | The requirements in IDEA.md. |
+
+## QUICK REFERENCE
+
+Use the enabled page registry and verify accessibility, localization, CSRF, and cache rules.
 
 For complete details, see AI.md PART 16.

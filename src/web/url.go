@@ -198,6 +198,9 @@ func requestClientIP(r *http.Request) string {
 	if r == nil {
 		return "unknown"
 	}
+	if requestIsTorTransport(r) {
+		return requestLogRemoteAddress(r)
+	}
 	peer, ok := parseClientIP(r.RemoteAddr)
 	if !ok {
 		return "unknown"
@@ -258,6 +261,17 @@ func requestClientIP(r *http.Request) string {
 		}
 	}
 	return current.String()
+}
+
+func requestIsTorTransport(r *http.Request) bool {
+	if !requestUsesTorAddress(r) {
+		return false
+	}
+	peer, ok := parseClientIP(r.RemoteAddr)
+	if !ok {
+		return false
+	}
+	return peer.IsLoopback() || peer.Is6() && peer.IsPrivate()
 }
 
 func parseClientIP(value string) (netip.Addr, bool) {

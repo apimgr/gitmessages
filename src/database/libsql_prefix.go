@@ -100,6 +100,7 @@ func (connection prefixConn) ResetSession(ctx context.Context) error {
 type prefixName string
 
 const (
+	prefixTableServerState          prefixName = "server_state"
 	prefixTableAppSecrets           prefixName = "app_secrets"
 	prefixTableAppSecretRevocations prefixName = "app_secret_revocations"
 	prefixTableRateLimits           prefixName = "rate_limits"
@@ -130,7 +131,8 @@ const (
 )
 
 var libSQLNames = map[string]prefixName{
-	string(prefixTableAppSecrets): prefixTableAppSecrets, string(prefixTableRateLimits): prefixTableRateLimits,
+	string(prefixTableServerState): prefixTableServerState,
+	string(prefixTableAppSecrets):  prefixTableAppSecrets, string(prefixTableRateLimits): prefixTableRateLimits,
 	string(prefixTableAppSecretRevocations): prefixTableAppSecretRevocations,
 	string(prefixTableAuditLog):             prefixTableAuditLog, string(prefixTableOwners): prefixTableOwners,
 	string(prefixTableAPITokens): prefixTableAPITokens, string(prefixTableCaptcha): prefixTableCaptcha,

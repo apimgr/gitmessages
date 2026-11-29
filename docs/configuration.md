@@ -75,6 +75,8 @@ Area names are conventions; the loader accepts supported settings in any merged 
 | `server.rate_limit.strict.{requests,window}` | Sensitive-action limit and window in seconds. |
 | `server.rate_limit.auth_failures.{requests,window}` | Failed-authentication limit and window in seconds. |
 | `server.rate_limit.global_burst` | Maximum global burst allowance. |
+| `web.reports.rate_limit_per_minute` | Browser report endpoint ceiling per IP in a 60-second weighted window; defaults to `60`. |
+| `web.reports.rate_limit_per_ip_burst` | Additional browser report ceiling per IP in a 10-second weighted window; defaults to `10`. |
 | `server.update.branch` | `stable`, `beta`, or `devel` update channel. |
 | `server.update.auto_install` | Whether eligible updates are installed automatically. |
 | `server.update.defer_days` | Automatic update delay from 0–365 days. |
@@ -108,7 +110,7 @@ The default database is local SQLite at `server.db` in the configured database d
 | `server.database.cache.sync_interval` | `30s`; interval for refreshing the local cache from remote libSQL. |
 | `server.database.cache.offline_mode` | `true`; permits read-only service from a cache that is no older than `max_age` when remote libSQL is unavailable. |
 | `server.database.cache.max_age` | `1h`; older cache contents force a remote read and are not used as an offline fallback. |
-| `server.cache.type` | `memory`; accepts `none`, `memory`, `valkey`, or `redis`. Valkey/Redis counters support rate limits across restarts and instances. |
+| `server.cache.type` | `memory`; accepts `none`, `memory`, `valkey`, or `redis`. Rate-limit counters are persisted to `server.db`; Valkey/Redis can provide a shared counter backend, while memory is the fallback when an external backend is unavailable. |
 | `server.cache.url` | Optional `valkey://`, `valkeys://`, `redis://`, or `rediss://` connection URL. A saved URL takes precedence over the host, port, username, password, and database fields. |
 | `server.cache.host`, `port`, `username`, `password`, `db` | Separate connection fields; default host `localhost`, port `6379`, database `0`. Keep passwords in `secrets.yml`. |
 | `server.cache.tls`, `tls_skip_verify` | TLS is off unless requested by the URL scheme, URL `tls` option, or this field. TLS defaults to skipping certificate verification; set `tls_skip_verify: false` to verify the certificate and host. |
@@ -162,7 +164,7 @@ The built-in scheduler uses persistent task state in the server database and run
 
 | YAML key | Behavior |
 |---|---|
-| `server.scheduler.timezone` | IANA time zone for scheduled jobs; defaults to `America/New_York`. |
+| `server.scheduler.timezone` | IANA time zone for scheduled jobs; defaults to `America/New_York`. Log rotation always runs at 00:00 UTC. |
 | `server.scheduler.catch_up_window` | Maximum delay for running a missed task after startup; defaults to `1h`. |
 | `server.scheduler.tasks.<task>.enabled` | Enables or disables an allowed task. Critical tasks cannot be disabled. |
 | `server.scheduler.tasks.<task>.schedule` | Five-field cron expression or supported `@every` interval. |
@@ -294,6 +296,10 @@ Privacy settings fill the deployment-specific sections of `/server/privacy` and 
 | `server.privacy.retention.deletion_available` | `true`; shows the owner data deletion right. Operators delete an owner's data with `--maintenance data delete --owner <prefix>`; privacy requests can also be sent through the configured contact flow. |
 | `server.tracking.{type,id,url}` | Optional analytics provider. Supported types: `none`, `google`, `matomo`/`piwik`, `owa`, `fathom`, `plausible`, `umami`, `simple`, and `cloudflare`; provider-specific IDs and URLs are validated at load time. Tags and CSP hosts are added only after analytics consent, and are never sent on Tor/I2P or when a privacy signal applies. |
 | `web.headers.honor_dnt` | `false`; when enabled, `DNT: 1` is treated like `Sec-GPC: 1` and disables analytics and nonessential preference writes. |
+| `web.headers.nel.enabled` | Enables the Network Error Logging response header; defaults to `true`. |
+| `web.headers.nel.max_age_seconds` | NEL policy lifetime; defaults to `2592000` seconds. |
+| `web.headers.nel.include_subdomains` | Applies NEL to subdomains; defaults to `true`. |
+| `web.headers.nel.sample_rate` | Fraction of failures to report, from `0.0` to `1.0`; defaults to `1.0`. |
 | `server.privacy.consent.show_until_acknowledged` | `true`; keeps the banner visible until the visitor records a consent choice. |
 | `server.privacy.consent.message`, `message_if_sold` | Banner text selected according to `server.privacy.data.sold`. |
 | `server.privacy.consent.policy.{text,url,version}` | Privacy-policy link and version used for consent records; default version is `1`. |

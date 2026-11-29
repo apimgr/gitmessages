@@ -71,6 +71,42 @@ type Store struct {
 	authObserver          func(method string, success bool)
 }
 
+type ownerCookieLegacyWindow struct {
+	StartedAt time.Time `json:"started_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// EnsureOwnerCookieLegacyWindow creates the legacy-cookie deadline only once.
+func (s *Store) EnsureOwnerCookieLegacyWindow(ctx context.Context) error {
+	if s == nil || s.db == nil {
+		return errors.New("authentication store is unavailable")
+	}
+	started := time.Now().UTC()
+	window := ownerCookieLegacyWindow{StartedAt: started, ExpiresAt: started.Add(s.cookieMaxAge)}
+	value, err := json.Marshal(window)
+	if err != nil {
+		return fmt.Errorf("encode owner cookie migration window: %w", err)
+	}
+	_, err = s.db.EnsureServerState(ctx, "owner_cookie_legacy_window", string(value))
+	return err
+}
+
+// OwnerCookieLegacyActive reports whether the persisted legacy-cookie window is still open.
+func (s *Store) OwnerCookieLegacyActive(ctx context.Context) (bool, error) {
+	if s == nil || s.db == nil {
+		return false, errors.New("authentication store is unavailable")
+	}
+	value, err := s.db.ServerState(ctx, "owner_cookie_legacy_window")
+	if err != nil {
+		return false, err
+	}
+	var window ownerCookieLegacyWindow
+	if err := json.Unmarshal([]byte(value), &window); err != nil || window.ExpiresAt.IsZero() {
+		return false, errors.New("owner cookie migration window is invalid")
+	}
+	return time.Now().UTC().Before(window.ExpiresAt), nil
+}
+
 // ReencryptTokenData eagerly moves stored owner and linked token copies to a replacement key.
 func ReencryptTokenData(ctx context.Context, store *database.Store, previous, current []byte) error {
 	if store == nil || len(previous) != 32 || len(current) != 32 {

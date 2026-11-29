@@ -18,6 +18,24 @@
 
 - Health reports public-safe operational status; detailed diagnostics require explicit debug mode and operator auth.
 - Validate request shape, method, content type, size, auth scope, and rate limit before processing.
+- Report routes are limited to `csp`, `nel`, and `default`; `deprecation`, `intervention`, and `crash` are report types, not route names.
 - API errors preserve their specified HTTP status and safe translated message.
+
+## KEY DECISIONS (pre-answered)
+
+| Question | Answer | Spec Reference |
+|----------|--------|----------------|
+| Public API? | REST, OpenAPI, GraphQL, MCP, pages, and docs share documented contracts. | PART 13, 14, 15. |
+
+## TERMINOLOGY
+
+| Term | Meaning |
+|------|---------|
+| Specification | The current requirements in AI.md. |
+| Product behavior | The requirements in IDEA.md. |
+
+## QUICK REFERENCE
+
+Validate requests and return the specified status, format, and safe error message.
 
 For complete details, see AI.md PART 13, 14, 15.

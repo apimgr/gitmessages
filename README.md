@@ -138,8 +138,6 @@ See the [translation guide](docs/translating.md) to update or add a locale.
 Go development commands run through the `casjaysdev/go:latest` container using Make targets:
 
 ```sh
-make dev
-make local
 make build
 make test
 ```

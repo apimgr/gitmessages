@@ -19,6 +19,27 @@ func TestBuildURLDoesNotInventLocalHost(t *testing.T) {
 	}
 }
 
+func TestRequestClientIPUsesTorCircuitIdentity(t *testing.T) {
+	configuration := config.Get()
+	previous := configuration.Server.Tor.OnionAddress
+	configuration.Server.Tor.OnionAddress = strings.Repeat("a", 56) + ".onion"
+	t.Cleanup(func() { configuration.Server.Tor.OnionAddress = previous })
+
+	request := httptest.NewRequest(http.MethodGet, "http://"+configuration.Server.Tor.OnionAddress+"/", nil)
+	request.RemoteAddr = "[fc00::1234:5678]:80"
+	if got := requestClientIP(request); got != "tor:305419896" {
+		t.Fatalf("requestClientIP() for Tor request = %q, want tor:305419896", got)
+	}
+	request.RemoteAddr = "127.0.0.1:9050"
+	if got := requestClientIP(request); got != "tor" {
+		t.Fatalf("requestClientIP() without an exported circuit ID = %q, want tor", got)
+	}
+	request.RemoteAddr = "203.0.113.8:9050"
+	if got := requestClientIP(request); got != "203.0.113.8" {
+		t.Fatalf("clearnet peer using an onion Host = %q, want its actual IP", got)
+	}
+}
+
 func TestResolveStartupFQDNUsesConfiguredResolutionOrder(t *testing.T) {
 	addresses := []net.IP{
 		net.ParseIP("8.8.8.8"),

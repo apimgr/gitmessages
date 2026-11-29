@@ -26,6 +26,11 @@ type Counter interface {
 	Close() error
 }
 
+// SlidingCounter atomically evaluates a weighted sliding-window limit.
+type SlidingCounter interface {
+	IncrementSliding(context.Context, string, time.Duration, int, time.Time) (bool, time.Duration, error)
+}
+
 type Stats struct {
 	Items     int
 	Bytes     int
@@ -301,6 +306,65 @@ func (counter *redisCounter) Increment(ctx context.Context, key string, ttl time
 	}
 	counter.mu.Unlock()
 	return count, nil
+}
+
+var slidingWindowScript = redis.NewScript(`
+local now = tonumber(ARGV[1])
+local window = tonumber(ARGV[2])
+local limit = tonumber(ARGV[3])
+local requested_start = math.floor(now / window) * window
+local count = tonumber(redis.call('HGET', KEYS[1], 'count') or '0')
+local previous = tonumber(redis.call('HGET', KEYS[1], 'prev_count') or '0')
+local start = tonumber(redis.call('HGET', KEYS[1], 'window_start') or tostring(requested_start))
+if start < requested_start then
+  if start + window == requested_start then previous = count else previous = 0 end
+  count = 0
+  start = requested_start
+end
+count = count + 1
+local elapsed = math.max(0, math.min(window, now - start))
+local weighted = previous * (1 - elapsed / window) + count
+redis.call('HSET', KEYS[1], 'count', count, 'prev_count', previous, 'window_start', start)
+redis.call('EXPIRE', KEYS[1], 172800)
+return {weighted <= limit and 1 or 0, math.max(1, window - elapsed)}
+`)
+
+// IncrementSliding evaluates the same two-window approximation as the SQLite backend.
+func (counter *redisCounter) IncrementSliding(ctx context.Context, key string, window time.Duration, limit int, now time.Time) (bool, time.Duration, error) {
+	if window < time.Second || limit <= 0 {
+		return false, 0, errors.New("positive sliding window and limit are required")
+	}
+	seconds := int64(window / time.Second)
+	result, err := slidingWindowScript.Run(ctx, counter.client, []string{counter.prefix + key}, now.UTC().Unix(), seconds, limit).Result()
+	if err != nil {
+		return false, 0, err
+	}
+	values, ok := result.([]any)
+	if !ok || len(values) != 2 {
+		return false, 0, errors.New("invalid Redis sliding-window result")
+	}
+	allowedValue, allowedOK := values[0].(int64)
+	retryValue, retryOK := values[1].(int64)
+	if !allowedOK || !retryOK {
+		return false, 0, errors.New("invalid Redis sliding-window values")
+	}
+	prefixed := counter.prefix + key
+	counter.mu.Lock()
+	if _, exists := counter.tracked[prefixed]; !exists && len(counter.tracked) >= maxMemoryCounters {
+		var oldest string
+		var oldestExpiry time.Time
+		for trackedKey, expiry := range counter.tracked {
+			if oldest == "" || expiry.Before(oldestExpiry) {
+				oldest, oldestExpiry = trackedKey, expiry
+			}
+		}
+		if oldest != "" {
+			delete(counter.tracked, oldest)
+		}
+	}
+	counter.tracked[prefixed] = now.Add(48 * time.Hour)
+	counter.mu.Unlock()
+	return allowedValue == 1, time.Duration(retryValue) * time.Second, nil
 }
 
 func (counter *redisCounter) Close() error { return counter.client.Close() }

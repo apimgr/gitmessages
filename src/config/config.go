@@ -880,11 +880,25 @@ type WebConfig struct {
 	UI       WebUIConfig       `yaml:"ui"`
 	Robots   WebRobotsConfig   `yaml:"robots"`
 	Security WebSecurityConfig `yaml:"security"`
+	Reports  WebReportsConfig  `yaml:"reports"`
 	Headers  WebHeadersConfig  `yaml:"headers"`
 }
 
+type WebReportsConfig struct {
+	RateLimitPerMinute  int `yaml:"rate_limit_per_minute"`
+	RateLimitPerIPBurst int `yaml:"rate_limit_per_ip_burst"`
+}
+
 type WebHeadersConfig struct {
-	HonorDNT bool `yaml:"honor_dnt"`
+	HonorDNT bool      `yaml:"honor_dnt"`
+	NEL      NELConfig `yaml:"nel"`
+}
+
+type NELConfig struct {
+	Enabled           bool    `yaml:"enabled"`
+	MaxAgeSeconds     int     `yaml:"max_age_seconds"`
+	IncludeSubdomains bool    `yaml:"include_subdomains"`
+	SampleRate        float64 `yaml:"sample_rate"`
 }
 
 // WebRobotsConfig contains robots.txt settings
@@ -1046,7 +1060,9 @@ func DefaultConfig() *Config {
 		},
 		Data: DataConfig{CVE: CVEConfig{Source: "https://services.nvd.nist.gov/rest/json/cves/2.0"}, Trivy: TrivyConfig{Enabled: false, Source: "ghcr.io/aquasecurity/trivy-db:2"}},
 		Web: WebConfig{
-			UI: WebUIConfig{Theme: "dark", Accent: "#bd93f9"},
+			UI:      WebUIConfig{Theme: "dark", Accent: "#bd93f9"},
+			Reports: WebReportsConfig{RateLimitPerMinute: 60, RateLimitPerIPBurst: 10},
+			Headers: WebHeadersConfig{NEL: NELConfig{Enabled: true, MaxAgeSeconds: 2592000, IncludeSubdomains: true, SampleRate: 1}},
 			Robots: WebRobotsConfig{
 				Allow: []string{"/", "/api"},
 				Deny:  []string{"/debug"},
@@ -2175,7 +2191,7 @@ func migrateAreaFiles(configFile string) {
 		sectionMap[key] = value
 	}
 	areaForServer := map[string]string{
-		"update": "maintenance.yml", "auto_update": "maintenance.yml", "backup": "maintenance.yml", "restore": "maintenance.yml", "import": "maintenance.yml", "scheduler": "maintenance.yml",
+		"update": "maintenance.yml", "backup": "maintenance.yml", "restore": "maintenance.yml", "import": "maintenance.yml", "scheduler": "maintenance.yml",
 		"metrics": "metrics.yml", "tor": "tor.yml", "i2p": "i2p.yml", "logs": "logs.yml", "notifications": "notifications.yml",
 		"privacy": "privacy.yml", "compliance": "privacy.yml", "tracking": "privacy.yml", "security": "security.yml", "rate_limit": "security.yml", "geoip": "security.yml", "limits": "security.yml", "tokens": "security.yml",
 		"pages": "pages.yml", "contact": "contact.yml", "cors": "web.yml", "csrf": "web.yml", "compression": "web.yml", "healthz": "web.yml", "i18n": "web.yml", "url_detection": "web.yml",
@@ -2411,8 +2427,55 @@ func generateNodeFromMap(values map[string]any) string {
 
 const configHeader = "# Settings of this node only (listen, identity, database, cache, ssl). Everything else lives in yaml.d/: branding.yml, web.yml, pages.yml, contact.yml, privacy.yml, security.yml, logs.yml, metrics.yml, notifications.yml, tor.yml, i2p.yml, maintenance.yml, app.yml. Credentials live in secrets.yml.\n"
 
+func rateLimitDefaultBucket(settings RateLimitConfig, name string) *RateLimitBucketConfig {
+	switch name {
+	case "read":
+		return &settings.Read
+	case "write":
+		return &settings.Write
+	case "health":
+		return &settings.Health
+	case "strict":
+		return &settings.Strict
+	default:
+		return &settings.AuthFailures
+	}
+}
+
 func validate(cfg *Config) error {
 	defaults := DefaultConfig()
+	for name, bucket := range map[string]*RateLimitBucketConfig{
+		"read":          &cfg.Server.RateLimit.Read,
+		"write":         &cfg.Server.RateLimit.Write,
+		"health":        &cfg.Server.RateLimit.Health,
+		"strict":        &cfg.Server.RateLimit.Strict,
+		"auth_failures": &cfg.Server.RateLimit.AuthFailures,
+	} {
+		if bucket.Requests <= 0 {
+			warnInvalid("server.rate_limit." + name + ".requests")
+			*bucket = *rateLimitDefaultBucket(defaults.Server.RateLimit, name)
+		}
+		if bucket.Window < 1 || bucket.Window > 86400 {
+			warnInvalid("server.rate_limit." + name + ".window")
+			bucket.Window = rateLimitDefaultBucket(defaults.Server.RateLimit, name).Window
+		}
+	}
+	if cfg.Server.RateLimit.GlobalBurst <= 0 {
+		warnInvalid("server.rate_limit.global_burst")
+		cfg.Server.RateLimit.GlobalBurst = defaults.Server.RateLimit.GlobalBurst
+	}
+	if cfg.Web.Reports.RateLimitPerMinute <= 0 {
+		cfg.Web.Reports.RateLimitPerMinute = defaults.Web.Reports.RateLimitPerMinute
+	}
+	if cfg.Web.Reports.RateLimitPerIPBurst <= 0 {
+		cfg.Web.Reports.RateLimitPerIPBurst = defaults.Web.Reports.RateLimitPerIPBurst
+	}
+	if cfg.Web.Headers.NEL.MaxAgeSeconds <= 0 {
+		cfg.Web.Headers.NEL.MaxAgeSeconds = defaults.Web.Headers.NEL.MaxAgeSeconds
+	}
+	if cfg.Web.Headers.NEL.SampleRate < 0 || cfg.Web.Headers.NEL.SampleRate > 1 {
+		cfg.Web.Headers.NEL.SampleRate = defaults.Web.Headers.NEL.SampleRate
+	}
 	if cfg.Server.CSRF.TokenLength < 16 || cfg.Server.CSRF.TokenLength > 128 {
 		warnInvalid("server.csrf.token_length")
 		cfg.Server.CSRF.TokenLength = defaults.Server.CSRF.TokenLength

@@ -83,6 +83,38 @@ func TestBlocklistRunsBeforeAllowlistedBypassAndGeoIP(t *testing.T) {
 	}
 }
 
+func TestTorRequestsDoNotUseClearnetIPAllowOrDenyLists(t *testing.T) {
+	configuration := config.Get()
+	previousOnion := configuration.Server.Tor.OnionAddress
+	previousAllowlist := configuration.Server.Security.Allowlist
+	previousBlocked := configuration.Server.Security.BlockedIPs
+	configuration.Server.Tor.OnionAddress = strings.Repeat("a", 56) + ".onion"
+	configuration.Server.Security.Allowlist = []config.AllowlistEntry{{CIDR: "127.0.0.0/8"}}
+	configuration.Server.Security.BlockedIPs = []config.BlockedIPEntry{{CIDR: "127.0.0.0/8"}}
+	t.Cleanup(func() {
+		configuration.Server.Tor.OnionAddress = previousOnion
+		configuration.Server.Security.Allowlist = previousAllowlist
+		configuration.Server.Security.BlockedIPs = previousBlocked
+	})
+
+	request := httptest.NewRequest(http.MethodGet, "http://"+configuration.Server.Tor.OnionAddress+"/", nil)
+	request.RemoteAddr = "127.0.0.1:9050"
+	response := httptest.NewRecorder()
+	called := false
+	allowlistMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		if requestIsAllowlisted(r) {
+			t.Error("Tor loopback peer was treated as a clearnet allowlist match")
+		}
+		blocklistMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		})).ServeHTTP(w, r)
+	})).ServeHTTP(response, request)
+	if !called || response.Code != http.StatusNoContent {
+		t.Fatalf("Tor request reached handler=%t and returned %d, want 204", called, response.Code)
+	}
+}
+
 func TestDomainBlocklistChecksSubmittedTargetsAndOriginPrecedence(t *testing.T) {
 	configuration := config.Get()
 	previousAllowlist := configuration.Server.Security.Allowlist

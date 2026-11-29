@@ -17,7 +17,25 @@
 ## Key rules
 
 - The server CLI must validate flags and dispatch maintenance/service operations through the specified paths.
+- For CLIs with bare search terms, recognized commands win; use `-- <term>` to search for a term that matches a command.
 - The companion client discovers the active API version and uses documented authentication and output precedence.
 - All user-facing CLI strings use the shared translation registry.
+
+## KEY DECISIONS (pre-answered)
+
+| Question | Answer | Spec Reference |
+|----------|--------|----------------|
+| CLI output? | Machine-readable output stays clean on stdout; diagnostics go to stderr. | PART 7, 8, 32. |
+
+## TERMINOLOGY
+
+| Term | Meaning |
+|------|---------|
+| Specification | The current requirements in AI.md. |
+| Product behavior | The requirements in IDEA.md. |
+
+## QUICK REFERENCE
+
+Use the specified container and flags, then check commands, output, and exit status.
 
 For complete details, see AI.md PART 7, 8, 32.

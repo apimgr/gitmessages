@@ -19,6 +19,11 @@ func TestMapLibSQLIdentifiers(t *testing.T) {
 			want:  `SELECT "srv_rate_limits".count FROM [srv_rate_limits] JOIN ` + "`srv_audit_log`" + ` ON 1=1`,
 		},
 		{
+			name:  "persistent server state",
+			query: `INSERT INTO server_state(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING`,
+			want:  `INSERT INTO srv_server_state(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING`,
+		},
+		{
 			name:  "string and comments are preserved",
 			query: `SELECT 'owners', rate_limits.count FROM rate_limits -- audit_log` + "\n" + `/* api_tokens */`,
 			want:  `SELECT 'owners', srv_rate_limits.count FROM srv_rate_limits -- audit_log` + "\n" + `/* api_tokens */`,

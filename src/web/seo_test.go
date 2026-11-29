@@ -63,6 +63,13 @@ func TestSEOEndpointsExposeOnlyPublicPages(t *testing.T) {
 	if !seen[BuildURL(request, "/")] || !seen[BuildURL(request, "/server/docs/swagger")] {
 		t.Fatalf("sitemap omitted a required public page: %#v", seen)
 	}
+	for _, hub := range []string{"/server/preferences", "/server/help"} {
+		for _, page := range registeredServerPages(hub) {
+			if seen[BuildURL(request, page.Path)] {
+				t.Errorf("sitemap contains registered hub page %s", page.Path)
+			}
+		}
+	}
 }
 
 func TestSEOFeedsAreValidEmptyAndCacheable(t *testing.T) {

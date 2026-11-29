@@ -13,6 +13,7 @@ import (
 	"html"
 	"html/template"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"path"
@@ -24,6 +25,7 @@ import (
 	"github.com/apimgr/gitmessages/src/auth"
 	"github.com/apimgr/gitmessages/src/common/i18n"
 	"github.com/apimgr/gitmessages/src/config"
+	"github.com/apimgr/gitmessages/src/contact"
 	"github.com/apimgr/gitmessages/src/database"
 )
 
@@ -38,8 +40,6 @@ var (
 	authStoreMu                           sync.RWMutex
 	authStore                             *auth.Store
 	tokenRateMu                           sync.Mutex
-	tokenRate                             = map[string]tokenRateWindow{}
-	tokenFailureRate                      = map[string]tokenRateWindow{}
 	tokenStrictCount, tokenFailureCount   = 10, 5
 	tokenStrictWindow, tokenFailureWindow = 15 * time.Minute, 15 * time.Minute
 )
@@ -78,13 +78,28 @@ func tokenStatusText(r *http.Request, status string) string {
 	}
 }
 
-type tokenRateWindow struct {
-	started time.Time
-	count   int
-}
-
 // ConfigureAuth installs the shared token store used by token pages and MCP.
 func ConfigureAuth(store *auth.Store) {
+	if store != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := store.EnsureOwnerCookieLegacyWindow(ctx)
+		secret, secretErr := contact.InstallationSecret(ctx, store.Database())
+		cancel()
+		if err != nil {
+			log.Printf("initialize owner cookie migration window: %v", err)
+		}
+		if secretErr != nil {
+			log.Printf("initialize rate limit key: %v", secretErr)
+			ConfigurePersistentRateLimit(store.Database(), nil)
+		} else {
+			ConfigurePersistentRateLimit(store.Database(), secret)
+		}
+	} else {
+		rateLimitDatabaseMu.RLock()
+		secret := append([]byte(nil), rateLimitSecret...)
+		rateLimitDatabaseMu.RUnlock()
+		ConfigurePersistentRateLimit(nil, secret)
+	}
 	authStoreMu.Lock()
 	authStore = store
 	authStoreMu.Unlock()
@@ -825,8 +840,11 @@ func ownerCookieIdentity(w http.ResponseWriter, r *http.Request, store *auth.Sto
 	if r == nil || store == nil || hasAuthorizationHeader(r) {
 		return auth.Identity{}, false
 	}
-	cookie := ownerCookieFromRequest(r)
+	cookie := ownerCookieFromRequest(r, store)
 	if cookie == nil {
+		if _, err := r.Cookie(legacyOwnerCookieName); err == nil {
+			clearLegacyOwnerCookie(w, r)
+		}
 		return auth.Identity{}, false
 	}
 	return authenticateOwnerCookie(w, r, store, cookie)
@@ -847,7 +865,7 @@ func authenticateOwnerCookie(w http.ResponseWriter, r *http.Request, store *auth
 func TokenCookieMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if cookieAuthAllowedRoute(r) && !hasAuthorizationHeader(r) {
-			if cookie := ownerCookieFromRequest(r); cookie != nil {
+			if cookie := ownerCookieFromRequest(r, currentAuthStore()); cookie != nil {
 				store := currentAuthStore()
 				identity, authErr := auth.Identity{}, errors.New("unavailable")
 				if store != nil {
@@ -858,6 +876,8 @@ func TokenCookieMiddleware(next http.Handler) http.Handler {
 				} else {
 					setOwnerCookie(w, r, cookie.Value, store.CookieMaxAge())
 				}
+			} else if _, err := r.Cookie(legacyOwnerCookieName); err == nil {
+				clearLegacyOwnerCookie(w, r)
 			}
 		}
 		next.ServeHTTP(w, r)
@@ -969,7 +989,7 @@ func hasValidPresentedToken(w http.ResponseWriter, r *http.Request, store *auth.
 	return ok && identity.Kind == "primary"
 }
 
-func ownerCookieFromRequest(r *http.Request) *http.Cookie {
+func ownerCookieFromRequest(r *http.Request, store *auth.Store) *http.Cookie {
 	if r == nil {
 		return nil
 	}
@@ -977,7 +997,15 @@ func ownerCookieFromRequest(r *http.Request) *http.Cookie {
 		return cookie
 	}
 	if cookie, err := r.Cookie(legacyOwnerCookieName); err == nil {
-		return cookie
+		if store == nil {
+			return nil
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		active, stateErr := store.OwnerCookieLegacyActive(ctx)
+		cancel()
+		if stateErr == nil && active {
+			return cookie
+		}
 	}
 	return nil
 }
@@ -1367,28 +1395,43 @@ func tokenJSONError(w http.ResponseWriter, r *http.Request, status int, code, me
 
 func strictTokenAllowed(w http.ResponseWriter, r *http.Request) bool {
 	ip := requestClientIP(r)
-	now := time.Now()
-	tokenRateMu.Lock()
-	key := rateIdentity(r, ip)
-	for key, window := range tokenRate {
-		if now.Sub(window.started) >= tokenStrictWindow {
-			delete(tokenRate, key)
-		}
+	key, keyed := rateLimitCounterKey(strictRateIdentity(r, ip), "strict")
+	if !keyed {
+		w.Header().Set("Retry-After", "1")
+		tokenJSONError(w, r, http.StatusTooManyRequests, "RATE_LIMITED", "Token action rate limit is unavailable")
+		return false
 	}
-	window := tokenRate[key]
-	if window.started.IsZero() || now.Sub(window.started) >= tokenStrictWindow {
-		window = tokenRateWindow{started: now}
-	}
-	window.count++
-	tokenRate[key] = window
-	allowed := window.count <= tokenStrictCount
-	tokenRateMu.Unlock()
-	if !allowed {
-		w.Header().Set("Retry-After", strconv.Itoa(int(tokenStrictWindow.Seconds())))
+	allowed, retry, err := incrementRateLimit(r, configuredRateLimitCounter(), key, tokenStrictCount, tokenStrictWindow)
+	if err != nil || !allowed {
+		w.Header().Set("Retry-After", database.RetryAfterSeconds(retry))
 		tokenJSONError(w, r, http.StatusTooManyRequests, "RATE_LIMITED", "Token action rate limit exceeded")
 		return false
 	}
 	return true
+}
+
+func strictRateIdentity(r *http.Request, ip string) string {
+	if r == nil {
+		return "ip:" + ip
+	}
+	if store := currentAuthStore(); store != nil {
+		if value := strings.TrimSpace(r.Header.Get("Authorization")); len(value) > 7 && strings.EqualFold(value[:7], "Bearer ") {
+			if identity, err := store.AuthenticateBearer(r.Context(), strings.TrimSpace(value[7:])); err == nil {
+				if identity.Admin {
+					return "operator"
+				}
+				return "owner:" + identity.OwnerID
+			}
+		}
+		if cookieAuthAllowedRoute(r) && !hasAuthorizationHeader(r) {
+			if cookie := ownerCookieFromRequest(r, store); cookie != nil {
+				if identity, err := store.Authenticate(r.Context(), cookie.Value); err == nil && identity.Kind == "primary" {
+					return "owner:" + identity.OwnerID
+				}
+			}
+		}
+	}
+	return "ip:" + ip
 }
 
 func tokenAuthError(w http.ResponseWriter, r *http.Request, err error) {
@@ -1415,23 +1458,15 @@ func tokenAuthFailureAllowed(w http.ResponseWriter, r *http.Request) bool {
 	if r != nil {
 		ip = requestClientIP(r)
 	}
-	now := time.Now()
-	tokenRateMu.Lock()
-	for key, window := range tokenFailureRate {
-		if now.Sub(window.started) >= tokenFailureWindow {
-			delete(tokenFailureRate, key)
-		}
+	key, keyed := rateLimitCounterKey("ip:"+ip, "auth_failures")
+	if !keyed {
+		w.Header().Set("Retry-After", "1")
+		tokenJSONError(w, r, http.StatusTooManyRequests, "RATE_LIMITED", "Authentication failure limit is unavailable")
+		return false
 	}
-	window := tokenFailureRate[ip]
-	if window.started.IsZero() || now.Sub(window.started) >= tokenFailureWindow {
-		window = tokenRateWindow{started: now}
-	}
-	window.count++
-	tokenFailureRate[ip] = window
-	allowed := window.count <= tokenFailureCount
-	tokenRateMu.Unlock()
-	if !allowed {
-		w.Header().Set("Retry-After", strconv.Itoa(int(tokenFailureWindow.Seconds())))
+	allowed, retry, err := incrementRateLimit(r, configuredRateLimitCounter(), key, tokenFailureCount, tokenFailureWindow)
+	if err != nil || !allowed {
+		w.Header().Set("Retry-After", database.RetryAfterSeconds(retry))
 		tokenJSONError(w, r, http.StatusTooManyRequests, "RATE_LIMITED", "Authentication failure limit exceeded")
 		return false
 	}
@@ -1444,15 +1479,18 @@ func rateIdentity(r *http.Request, ip string) string {
 	}
 	if store := currentAuthStore(); store != nil {
 		if value := strings.TrimSpace(r.Header.Get("Authorization")); len(value) > 7 && strings.EqualFold(value[:7], "Bearer ") {
-			if identity, err := store.AuthenticateBearer(r.Context(), strings.TrimSpace(value[7:])); err == nil {
-				return "owner:" + identity.OwnerID
+			token := strings.TrimSpace(value[7:])
+			if _, err := store.AuthenticateBearer(r.Context(), token); err == nil {
+				return "token:" + token
 			}
 		}
 		if cookieAuthAllowedRoute(r) && !hasAuthorizationHeader(r) {
-			cookie := ownerCookieFromRequest(r)
+			cookie := ownerCookieFromRequest(r, store)
 			if cookie != nil {
 				if identity, authErr := store.Authenticate(r.Context(), cookie.Value); authErr == nil {
-					return "owner:" + identity.OwnerID
+					if identity.Kind == "primary" {
+						return "token:" + cookie.Value
+					}
 				}
 			}
 		}

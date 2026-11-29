@@ -176,6 +176,22 @@ func TestNextOccurrenceCronAndAliases(t *testing.T) {
 	}
 }
 
+func TestLogRotationScheduleUsesUTC(t *testing.T) {
+	location, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := time.Date(2026, time.January, 10, 23, 0, 0, 0, time.UTC)
+	got, err := nextTaskOccurrence("log_rotation", "0 0 * * *", after, location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := time.Date(2026, time.January, 11, 0, 0, 0, 0, time.UTC)
+	if !got.Equal(want) {
+		t.Fatalf("log rotation next run = %v, want %v", got, want)
+	}
+}
+
 func TestRunNowRecoversTaskPanic(t *testing.T) {
 	s := New()
 	s.AddTask("panic-task", time.Hour, func() error { panic("unexpected") })

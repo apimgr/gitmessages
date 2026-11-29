@@ -71,6 +71,14 @@ func buildHealthResponse() (healthResponse, int) {
 	if features == nil {
 		features = map[string]any{}
 	}
+	rateLimitCounterMu.RLock()
+	cacheEnabled := rateLimitCounter != nil
+	rateLimitCounterMu.RUnlock()
+	features["cache"] = map[string]any{
+		"enabled":  cacheEnabled,
+		"status":   "ok",
+		"fallback": rateLimitFallbackActive.Load(),
+	}
 	checks := map[string]string{"database": "ok", "disk": "ok", "config": "ok"}
 	status := "healthy"
 	for name, feature := range features {

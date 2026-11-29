@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -230,6 +231,34 @@ func TestLegacyOwnerCookieMigratesOnVerifiedUse(t *testing.T) {
 	}
 }
 
+func TestExpiredLegacyOwnerCookieIsRejected(t *testing.T) {
+	store := tokenRouteStore(t)
+	primary, _, err := store.IssueOwner(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Database().Write(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `UPDATE server_state SET value=? WHERE key='owner_cookie_legacy_window'`, `{"started_at":"2020-01-01T00:00:00Z","expires_at":"2020-01-02T00:00:00Z"}`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodGet, "https://example.test/server/preferences/tokens", nil)
+	r.AddCookie(&http.Cookie{Name: legacyOwnerCookieName, Value: primary})
+	w := httptest.NewRecorder()
+	tokenPageOrAction(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("token page returned %d", w.Code)
+	}
+	var expired bool
+	for _, cookie := range w.Result().Cookies() {
+		expired = expired || cookie.Name == legacyOwnerCookieName && cookie.MaxAge == -1
+	}
+	if !expired {
+		t.Fatal("expired legacy owner cookie was not cleared")
+	}
+}
+
 func TestInvalidNewOwnerCookieDoesNotFallBackToLegacy(t *testing.T) {
 	store := tokenRouteStore(t)
 	primary, _, err := store.IssueOwner(t.Context())
@@ -444,9 +473,6 @@ func TestTokenCookieMiddlewareMigratesLegacyCookieAndIgnoresAPI(t *testing.T) {
 
 func TestTokenRateLimitConfiguration(t *testing.T) {
 	tokenRouteStore(t)
-	tokenRateMu.Lock()
-	tokenRate = map[string]tokenRateWindow{}
-	tokenRateMu.Unlock()
 	ConfigureTokenRateLimits(1, 60_000_000_000, 1, 60_000_000_000)
 	t.Cleanup(func() { ConfigureTokenRateLimits(10, 15*60_000_000_000, 5, 15*60_000_000_000) })
 	first := httptest.NewRecorder()

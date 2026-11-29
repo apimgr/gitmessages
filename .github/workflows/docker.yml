@@ -4,6 +4,10 @@ on:
   push:
     # Branches are local and temporary; only main is pushed.
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.claude/**'
     tags:
       - 'v*'
       - '*.*.*'

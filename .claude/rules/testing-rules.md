@@ -18,7 +18,25 @@
 ## Key rules
 
 - CI runs explicit commands against actual project features; local checks do not replace CI verification.
+- Markdown-only/documentation-only branch events skip branch workflows entirely; weekly full-history scans and tag/manual/scheduled runs remain required.
 - Browser checks cover server-rendered/no-JS behavior, accessibility, supported locales, themes, and supported widths.
 - Keep `README.md`, docs, API descriptions, and implementation synchronized.
+
+## KEY DECISIONS (pre-answered)
+
+| Question | Answer | Spec Reference |
+|----------|--------|----------------|
+| Verification? | Tests live beside Go source; executable integration checks live under tests/. | PART 28, 29, 30. |
+
+## TERMINOLOGY
+
+| Term | Meaning |
+|------|---------|
+| Specification | The current requirements in AI.md. |
+| Product behavior | The requirements in IDEA.md. |
+
+## QUICK REFERENCE
+
+Run the prescribed environment and keep user-facing docs, locales, and implementation aligned.
 
 For complete details, see AI.md PART 28, 29, 30.

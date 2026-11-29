@@ -396,6 +396,9 @@ func (s *Store) ensureSchema(ctx context.Context, initializeSecrets bool) error 
 	if err := s.migrateSchedulerTasks(ctx); err != nil {
 		return err
 	}
+	if err := s.migrateRateLimits(ctx); err != nil {
+		return err
+	}
 	if err := s.migrateAppSecrets(ctx); err != nil {
 		return err
 	}
@@ -419,6 +422,28 @@ func (s *Store) ensureSchema(ctx context.Context, initializeSecrets bool) error 
 			return err
 		}); err != nil {
 			return fmt.Errorf("ensure scheduler history indexes: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *Store) migrateRateLimits(ctx context.Context) error {
+	columns, err := tableColumns(ctx, s.read, "rate_limits")
+	if err != nil {
+		return fmt.Errorf("inspect rate limit schema: %w", err)
+	}
+	for name, definition := range map[string]string{
+		"prev_count":     `INTEGER NOT NULL DEFAULT 0`,
+		"window_seconds": `INTEGER NOT NULL DEFAULT 60`,
+	} {
+		if columns[name] {
+			continue
+		}
+		if err := s.Write(ctx, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, `ALTER TABLE rate_limits ADD COLUMN `+name+` `+definition)
+			return err
+		}); err != nil {
+			return fmt.Errorf("migrate rate limit %s column: %w", name, err)
 		}
 	}
 	return nil
@@ -644,7 +669,7 @@ func (s *Store) migrateSchedulerTasks(ctx context.Context) error {
 }
 
 func tableColumns(ctx context.Context, db *sql.DB, table string) (map[string]bool, error) {
-	if table != "scheduler_tasks" && table != "scheduler_history" && table != "api_tokens" && table != "app_secrets" && table != "security_reports" {
+	if table != "scheduler_tasks" && table != "scheduler_history" && table != "api_tokens" && table != "app_secrets" && table != "security_reports" && table != "rate_limits" {
 		return nil, fmt.Errorf("unsupported schema table %q", table)
 	}
 	rows, err := db.QueryContext(ctx, "PRAGMA table_info("+table+")")

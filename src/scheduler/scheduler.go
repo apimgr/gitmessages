@@ -161,7 +161,7 @@ func (s *Scheduler) AddScheduledTask(c TaskConfig, fn func() error) error {
 	if c.MaxRetries <= 0 {
 		c.MaxRetries = 3
 	}
-	next, err := nextOccurrence(c.Schedule, time.Now().In(s.loc), s.loc)
+	next, err := nextTaskOccurrence(c.ID, c.Schedule, time.Now(), s.loc)
 	if err != nil {
 		return err
 	}
@@ -188,7 +188,8 @@ func (s *Scheduler) AddScheduledTask(c TaskConfig, fn func() error) error {
 			if nextRun.Valid && storedSchedule.String == c.Schedule {
 				t.NextRun = time.Unix(nextRun.Int64, 0)
 			}
-			if t.LastStatus == "running" {
+			interrupted := t.LastStatus == "running"
+			if interrupted {
 				t.LastStatus = "failed"
 				t.LastError = "task was interrupted before completion"
 				t.FailCount++
@@ -197,6 +198,12 @@ func (s *Scheduler) AddScheduledTask(c TaskConfig, fn func() error) error {
 				}
 				if err := s.finishInterruptedHistory(c.ID, t.LastError); err != nil {
 					return err
+				}
+			}
+			if c.ID == "log_rotation" && !interrupted {
+				t.NextRun, err = nextTaskOccurrence(t.ID, t.Schedule, time.Now(), s.loc)
+				if err != nil {
+					return fmt.Errorf("calculate UTC log rotation schedule: %w", err)
 				}
 			}
 		} else if !errors.Is(err, sql.ErrNoRows) {
@@ -238,7 +245,7 @@ func (s *Scheduler) setEnabled(name string, v bool) {
 	if ok {
 		t.Enabled = v
 		if v && t.NextRun.Before(time.Now()) {
-			t.NextRun, _ = nextOccurrence(t.Schedule, time.Now().In(s.loc), s.loc)
+			t.NextRun, _ = nextTaskOccurrence(t.ID, t.Schedule, time.Now(), s.loc)
 		}
 	}
 	s.mu.Unlock()
@@ -263,7 +270,7 @@ func (s *Scheduler) Start() {
 			if now.Sub(t.NextRun) <= s.catchUp {
 				due = append(due, t)
 			} else {
-				t.NextRun, _ = nextOccurrence(t.Schedule, now, s.loc)
+				t.NextRun, _ = nextTaskOccurrence(t.ID, t.Schedule, now, s.loc)
 				go func(task *Task) {
 					if err := s.persistTask(task); err != nil {
 						s.log("ERROR", fmt.Sprintf("persist scheduler task %q: %v", task.ID, err))
@@ -323,7 +330,7 @@ func (s *Scheduler) dispatch(t *Task) {
 		return
 	}
 	s.active.Add(1)
-	t.NextRun, _ = nextOccurrence(t.Schedule, time.Now().In(s.loc), s.loc)
+	t.NextRun, _ = nextTaskOccurrence(t.ID, t.Schedule, time.Now(), s.loc)
 	s.mu.Unlock()
 	go func() { defer s.active.Done(); _ = s.execute(t) }()
 }
@@ -443,7 +450,7 @@ func (s *Scheduler) RunNow(name string) error {
 		return nil
 	}
 	s.active.Add(1)
-	t.NextRun, _ = nextOccurrence(t.Schedule, time.Now().In(s.loc), s.loc)
+	t.NextRun, _ = nextTaskOccurrence(t.ID, t.Schedule, time.Now(), s.loc)
 	s.mu.Unlock()
 	go func() { defer s.active.Done(); done <- s.execute(t) }()
 	return <-done
@@ -649,6 +656,14 @@ func nextOccurrence(schedule string, after time.Time, loc *time.Location) (time.
 		c = c.Add(time.Minute)
 	}
 	return time.Time{}, errors.New("cron schedule has no occurrence within five years")
+}
+
+func nextTaskOccurrence(id, schedule string, after time.Time, defaultLocation *time.Location) (time.Time, error) {
+	location := defaultLocation
+	if id == "log_rotation" {
+		location = time.UTC
+	}
+	return nextOccurrence(schedule, after.In(location), location)
 }
 
 func parseField(f string, minV, maxV int) (map[int]bool, error) {

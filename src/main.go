@@ -830,9 +830,13 @@ func main() {
 	if err := recoverPGPKeyState(context.Background(), sharedDB, configDir); err != nil {
 		log.Fatalf("recover PGP key state: %v", err)
 	}
-	cacheCounter, err := cache.New(cfg.Server.Cache, configDir)
-	if err != nil {
-		log.Fatalf("configure rate limit cache: %v", err)
+	var cacheCounter cache.Counter
+	cacheType := strings.ToLower(strings.TrimSpace(cfg.Server.Cache.Type))
+	if cacheType == "redis" || cacheType == "valkey" {
+		cacheCounter, err = cache.New(cfg.Server.Cache, configDir)
+		if err != nil {
+			log.Fatalf("configure rate limit cache: %v", err)
+		}
 	}
 	if cacheCounter != nil {
 		web.ConfigureRateLimitCache(cacheCounter)
@@ -1565,7 +1569,10 @@ func newApplicationScheduler(
 			return err
 		}),
 		"security_cleanup": withTaskContext(func(ctx context.Context) error {
-			return cleanupSecurityData(ctx, store, config.ConfigDirectory(), configuration.Server.Security.Reports.RetentionDays, time.Now())
+			if err := cleanupSecurityData(ctx, store, config.ConfigDirectory(), configuration.Server.Security.Reports.RetentionDays, time.Now()); err != nil {
+				return err
+			}
+			return store.CleanupRateLimits(ctx, time.Now())
 		}),
 		"token_cleanup": withTaskContext(func(ctx context.Context) error {
 			if err := store.Write(ctx, func(tx *sql.Tx) error {

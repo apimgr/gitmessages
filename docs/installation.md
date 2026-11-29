@@ -79,7 +79,7 @@ To remove the installed service, run `sudo /usr/local/bin/gitmessages --config /
 Install Docker and use the repository Makefile. Go dependencies, builds, tests, and linters run in the `casjaysdev/go:latest` container; the host does not need a Go toolchain.
 
 ```sh
-make local
+make build
 ```
 
-The server and CLI binaries are written to `binaries/`. `make dev` instead writes development binaries to a project-scoped temporary directory. See [Development](development.md) for the full contributor workflow.
+The server and CLI debug binaries for all supported platforms are written to `binaries/`. See [Development](development.md) for the full contributor workflow.

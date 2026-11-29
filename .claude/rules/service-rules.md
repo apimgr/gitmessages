@@ -17,6 +17,24 @@
 ## Key rules
 
 - Service support must be complete on the operating systems and init systems specified by AI.md.
+- Escalation detection and prompts are OS-specific; `su` is never detected and is only a post-consent interactive fallback.
 - Preserve user data/configuration on uninstall unless the contract explicitly says otherwise.
+
+## KEY DECISIONS (pre-answered)
+
+| Question | Answer | Spec Reference |
+|----------|--------|----------------|
+| Privilege boundary? | Privileged work is narrow, explicit, and separated from normal runtime work. | PART 23, 24. |
+
+## TERMINOLOGY
+
+| Term | Meaning |
+|------|---------|
+| Specification | The current requirements in AI.md. |
+| Product behavior | The requirements in IDEA.md. |
+
+## QUICK REFERENCE
+
+Use the documented OS service manager and verify actual service state.
 
 For complete details, see AI.md PART 23, 24.

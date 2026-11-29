@@ -11,6 +11,7 @@ import (
 )
 
 var restoreTables = []string{
+	"server_state",
 	"app_secrets",
 	"app_secret_revocations",
 	"rate_limits",
@@ -29,6 +30,7 @@ var restoreTables = []string{
 }
 
 var restorePrimaryKeys = map[string][]string{
+	"server_state":           {"key"},
 	"app_secrets":            {"name"},
 	"app_secret_revocations": {"name", "version", "node_id"},
 	"rate_limits":            {"key"},
@@ -54,6 +56,7 @@ func (s *Store) RestoreDataEmpty(ctx context.Context) (bool, error) {
 	var count int64
 	err := s.read.QueryRowContext(ctx, `SELECT
 		(SELECT COUNT(*) FROM app_secrets) +
+		(SELECT COUNT(*) FROM server_state) +
 		(SELECT COUNT(*) FROM app_secret_revocations) +
 		(SELECT COUNT(*) FROM rate_limits) +
 		(SELECT COUNT(*) FROM audit_log) +

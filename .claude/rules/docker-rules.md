@@ -17,6 +17,24 @@
 ## Key rules
 
 - Release and development images remain distinct; build-only tools do not ship in runtime layers.
+- Documentation-only branch events do not trigger image workflows; tag, scheduled, and manual triggers follow PART 27.
 - `.dockerignore` excludes build/CI/runtime artifacts while retaining modules and required Docker assets.
+
+## KEY DECISIONS (pre-answered)
+
+| Question | Answer | Spec Reference |
+|----------|--------|----------------|
+| Runtime image? | Build and runtime stages are separate; runtime artifacts follow PART 26. | PART 26. |
+
+## TERMINOLOGY
+
+| Term | Meaning |
+|------|---------|
+| Specification | The current requirements in AI.md. |
+| Product behavior | The requirements in IDEA.md. |
+
+## QUICK REFERENCE
+
+Keep Docker assets in docker/ and follow the specified rootfs, entrypoint, and health check.
 
 For complete details, see AI.md PART 26.
