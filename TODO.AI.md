@@ -1,4 +1,3 @@
 # Part 5 configuration migration
 
-- [ ] Complete the Part 5 legacy-key migration for `server.yml` and each `server.d/` drop-in. Implement key-specific aliases, removals, conflict handling, scheduler task migration, and encrypted DNS credential migration while preserving source files and the specified read-only fallback behavior.
-- [ ] Make application-generated configuration writes update the file that supplies each key (or `server.yml` when only a built-in default supplies it); do not create or write `server.d/` drop-ins automatically.
+- [ ] Complete remaining AI.md Part 5 legacy-key cases: scheduler task and compression migration, encrypted DNS credentials and provider conflicts, dual-port migration, nested NEL and clear-site-data aliases, branding/page content conversion, retired keys, and every remaining general-section/tail-rule alias. Preserve source backups, conflict precedence, and in-memory fallback for read-only and symlinked files.
