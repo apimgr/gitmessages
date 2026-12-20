@@ -296,9 +296,6 @@ func checkBackupDisk(directory string, threshold int) error {
 
 func applyBackupRetention(ctx context.Context, store *database.Store, directory string, configuration *config.Config) error {
 	policy := configuration.Server.Backup.Retention
-	if task, ok := configuration.Server.Scheduler.Tasks["backup_daily"]; ok && task.Retention != (config.BackupRetentionConfig{}) {
-		policy = task.Retention
-	}
 	if policy.MaxBackups < 1 {
 		policy.MaxBackups = 1
 	}

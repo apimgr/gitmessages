@@ -661,11 +661,11 @@ type SchedulerConfig struct {
 }
 
 type ScheduledTaskConfig struct {
-	Enabled     bool                  `yaml:"enabled"`
-	Schedule    string                `yaml:"schedule"`
-	RetryOnFail bool                  `yaml:"retry_on_fail"`
-	RetryDelay  string                `yaml:"retry_delay"`
-	Retention   BackupRetentionConfig `yaml:"retention"`
+	Enabled     bool   `yaml:"enabled"`
+	Schedule    string `yaml:"schedule"`
+	RetryOnFail bool   `yaml:"retry_on_fail"`
+	RetryDelay  string `yaml:"retry_delay"`
+	Timeout     string `yaml:"timeout"`
 }
 
 type MaintenanceConfig struct {
@@ -1073,7 +1073,7 @@ func DefaultConfig() *Config {
 }
 
 func defaultSchedulerConfig() SchedulerConfig {
-	return SchedulerConfig{
+	configuration := SchedulerConfig{
 		Timezone: "America/New_York", CatchUpWindow: "1h",
 		Tasks: map[string]ScheduledTaskConfig{
 			"ssl_renewal":        {Enabled: true, Schedule: "0 3 * * *"},
@@ -1095,6 +1095,11 @@ func defaultSchedulerConfig() SchedulerConfig {
 			"i2p_health":         {Enabled: true, Schedule: "@every 10m"},
 		},
 	}
+	for id, task := range configuration.Tasks {
+		task.Timeout = "1h"
+		configuration.Tasks[id] = task
+	}
+	return configuration
 }
 
 func defaultPrivacyConfig() PrivacyConfig {
@@ -1213,11 +1218,11 @@ func Load(path string) (*Config, error) {
 	if err := migrateLegacyDropIns(path); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: legacy configuration drop-ins remain active: %v\n", err)
 	}
+	if err := migrateLegacyConfigFiles(path); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: legacy configuration settings remain active: %v\n", err)
+	}
 	if err := migrateSecretsFromServer(path); err != nil {
 		return nil, fmt.Errorf("failed to migrate server secrets: %w", err)
-	}
-	if err := migrateLegacyConfigFile(path); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: legacy server.yml settings remain active: %v\n", err)
 	}
 
 	if _, err := os.Stat(path); os.IsNotExist(err) {
@@ -1248,6 +1253,37 @@ func Load(path string) (*Config, error) {
 	return cfg, nil
 }
 
+func migrateLegacyConfigFiles(configPath string) error {
+	var failures []error
+	if err := migrateLegacyConfigFile(configPath); err != nil {
+		failures = append(failures, fmt.Errorf("migrate server.yml: %w", err))
+	}
+	directory := filepath.Join(filepath.Dir(configPath), "server.d")
+	entries, err := os.ReadDir(directory)
+	if errors.Is(err, os.ErrNotExist) {
+		return errors.Join(failures...)
+	}
+	if err != nil {
+		return errors.Join(append(failures, fmt.Errorf("read config drop-ins: %w", err))...)
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+	for _, entry := range entries {
+		extension := filepath.Ext(entry.Name())
+		if entry.IsDir() || (extension != ".yml" && extension != ".yaml") || strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		path := filepath.Join(directory, entry.Name())
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if err := migrateLegacyConfigFile(path); err != nil {
+			failures = append(failures, fmt.Errorf("migrate %s: %w", entry.Name(), err))
+		}
+	}
+	return errors.Join(failures...)
+}
+
 func migrateLegacyConfigFile(path string) error {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -1261,25 +1297,42 @@ func migrateLegacyConfigFile(path string) error {
 		return err
 	}
 	root := document.Content[0]
-	if root.Kind != yaml.MappingNode {
+	if !migrateLegacyConfigNode(root) {
 		return nil
+	}
+	if err := writePrivateAtomic(path+".bak", data); err != nil {
+		return fmt.Errorf("back up %s: %w", filepath.Base(path), err)
+	}
+	updated, err := yaml.Marshal(&document)
+	if err != nil {
+		return err
+	}
+	if err := writePrivateAtomic(path, updated); err != nil {
+		return fmt.Errorf("rewrite %s: %w", filepath.Base(path), err)
+	}
+	return nil
+}
+
+func migrateLegacyConfigNode(root *yaml.Node) bool {
+	if root == nil || root.Kind != yaml.MappingNode {
+		return false
 	}
 	serverIndex := mappingValueIndex(root, "server")
-	if serverIndex < 0 || root.Content[serverIndex+1].Kind != yaml.MappingNode {
-		return nil
+	var server *yaml.Node
+	if serverIndex >= 0 && root.Content[serverIndex+1].Kind == yaml.MappingNode {
+		server = root.Content[serverIndex+1]
 	}
-	server := root.Content[serverIndex+1]
 	sectionNames := map[string]string{
-		"database": "db", "cache": "cache", "ssl": "ssl", "logs": "log", "logging": "log", "metrics": "metrics", "web": "web", "cli": "cli",
+		"database": "db", "cache": "cache", "ssl": "ssl", "logs": "log", "logging": "log", "metrics": "metrics", "web": "web", "cli": "cli", "email": "notify",
 		"maintenance": "maintenance", "tor": "tor", "i2p": "i2p", "contact": "contact", "notifications": "notify",
-		"i18n": "i18n", "security": "security", "geoip": "geoip", "scheduler": "scheduler", "backup": "backup",
+		"i18n": "i18n", "security": "security", "geoip": "geoip", "scheduler": "scheduler", "schedule": "scheduler", "backup": "backup",
 		"restore": "restore", "import": "import", "compliance": "compliance", "tokens": "token", "pages": "page",
 		"privacy": "privacy", "tracking": "tracking", "branding": "branding", "seo": "seo", "healthz": "healthz",
 		"url_detection": "url_detection", "debug": "debug", "update": "update", "trusted_proxies": "proxy",
-		"rate_limit": "limit",
+		"rate_limit": "limit", "limits": "limit",
 	}
 	changed := false
-	for index := 0; index+1 < len(server.Content); index += 2 {
+	for index := 0; server != nil && index+1 < len(server.Content); index += 2 {
 		key := server.Content[index].Value
 		publicName, move := sectionNames[key]
 		if key == "pidfile" {
@@ -1307,23 +1360,412 @@ func migrateLegacyConfigFile(path string) error {
 		index -= 2
 		changed = true
 	}
-	if !changed {
-		return nil
+	if migrateLegacySMTPNodes(root) {
+		changed = true
 	}
-	if len(server.Content) == 0 {
+	if migrateLegacyAliases(root) {
+		changed = true
+	}
+	if !changed {
+		return false
+	}
+	if server != nil && len(server.Content) == 0 {
 		root.Content = append(root.Content[:serverIndex], root.Content[serverIndex+2:]...)
 	}
-	if err := writePrivateAtomic(path+".bak", data); err != nil {
-		return fmt.Errorf("back up %s: %w", filepath.Base(path), err)
+	return true
+}
+
+func migrateLegacyAliases(root *yaml.Node) bool {
+	changed := false
+	removed := [][]string{
+		{"log", "include_debug"}, {"web", "llms", "enabled"}, {"privacy", "content"}, {"mcp"},
+		{"limit", "enabled"}, {"limit", "requests"}, {"limit", "window"}, {"limit", "auth"},
+		{"scheduler", "enabled"}, {"server", "maintenance_mode"}, {"server", "secret_key"},
+		{"i18n", "auto_detect"}, {"i18n", "rtl_languages"}, {"i18n", "show_selector"}, {"i18n", "translations_dir"},
+		{"geoip", "enabled"}, {"geoip", "dir"}, {"geoip", "databases"}, {"geoip", "country_mode"},
+		{"db", "sqlite"}, {"db", "cache", "enabled"}, {"db", "cache", "offline_mode"}, {"metrics", "endpoint"},
+		{"notify", "email_enabled"}, {"notify", "webhook_enabled"}, {"web", "permissions_policy"},
+		{"web", "honor_dnt"}, {"web", "robots", "ai_bots"}, {"seo", "enabled"},
+		{"seo", "sitemap", "enabled"}, {"seo", "feed", "enabled"}, {"branding", "theme_color"},
+		{"branding", "source_code_url"}, {"server", "admin", "path"}, {"server", "admin", "password"},
+		{"server", "admin", "token"}, {"server", "admin", "username"}, {"server", "admin", "two_factor"},
+		{"seo", "opengraph", "description"},
 	}
-	updated, err := yaml.Marshal(&document)
-	if err != nil {
-		return err
+	for _, path := range removed {
+		if deleteYAMLPath(root, path) {
+			changed = true
+		}
 	}
-	if err := writePrivateAtomic(path, updated); err != nil {
-		return fmt.Errorf("rewrite %s: %w", filepath.Base(path), err)
+	aliases := [][2][]string{
+		{{"server", "title"}, {"branding", "title"}},
+		{{"server", "description"}, {"branding", "description"}},
+		{{"server", "admin", "email"}, {"contact", "admin", "email"}},
+		{{"server", "security_headers", "hsts"}, {"web", "hsts", "enabled"}},
+		{{"server", "security_headers", "hsts_max_age"}, {"web", "hsts", "max_age_seconds"}},
+		{{"security", "hsts"}, {"web", "hsts"}},
+		{{"web", "cookie_consent", "message"}, {"privacy", "consent", "message"}},
+		{{"web", "cookie_consent", "policy_url"}, {"privacy", "consent", "policy_url"}},
+		{{"seo", "opengraph", "image"}, {"seo", "og_image"}},
+		{{"seo", "twitter", "site"}, {"seo", "twitter_handle"}},
+		{{"branding", "logo_url"}, {"branding", "logo"}},
+		{{"branding", "favicon_url"}, {"branding", "favicon"}},
+		{{"branding", "primary_color"}, {"web", "ui", "accent"}},
+		{{"web", "favicon_url"}, {"branding", "favicon"}},
+		{{"web", "ui", "favicon"}, {"branding", "favicon"}},
+		{{"web", "ui", "logo"}, {"branding", "logo"}},
+		{{"web", "footer", "custom_html"}, {"branding", "content", "footer", "body"}},
 	}
-	return nil
+	for _, alias := range aliases {
+		if moveYAMLPath(root, alias[0], alias[1]) {
+			changed = true
+		}
+	}
+	if footer, ok := yamlNodePath(root, []string{"branding", "content", "footer"}); ok && footer.Kind == yaml.MappingNode && mappingValueIndex(footer, "format") < 0 && mappingValueIndex(footer, "body") >= 0 {
+		footer.Content = append(footer.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "format"}, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "html"})
+	}
+	for _, alias := range [][2][]string{
+		{{"security", "headers", "clear_site_data"}, {"web", "headers", "clear_site_data"}},
+		{{"security", "nel"}, {"web", "headers", "nel"}},
+	} {
+		if moveYAMLSubtree(root, alias[0], alias[1]) {
+			changed = true
+		}
+	}
+	if deleteYAMLPath(root, []string{"security", "headers"}) {
+		changed = true
+	}
+	if moveYAMLPath(root, []string{"server", "branding", "footer_text"}, []string{"branding", "content", "footer", "body"}) {
+		if footer, ok := yamlNodePath(root, []string{"branding", "content", "footer"}); ok && footer.Kind == yaml.MappingNode {
+			if mappingValueIndex(footer, "format") < 0 {
+				footer.Content = append(footer.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "format"}, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "html"})
+			}
+		}
+		changed = true
+	}
+	for _, name := range []string{"about", "privacy", "terms"} {
+		if moveYAMLPath(root, []string{"page", name, "content"}, []string{"branding", "content", name, "body"}) {
+			if page, ok := yamlNodePath(root, []string{"branding", "content", name}); ok && page.Kind == yaml.MappingNode && mappingValueIndex(page, "format") < 0 {
+				page.Content = append(page.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "format"}, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "md"})
+			}
+			changed = true
+		}
+	}
+	for _, alias := range [][2][]string{
+		{{"seo", "default_title"}, {"branding", "title"}},
+		{{"seo", "default_description"}, {"branding", "description"}},
+	} {
+		if moveYAMLPathIfEmpty(root, alias[0], alias[1]) {
+			changed = true
+		}
+	}
+	if server, ok := yamlNodePath(root, []string{"server"}); ok && server.Kind == yaml.MappingNode {
+		if portIndex := mappingValueIndex(server, "https_port"); portIndex >= 0 {
+			legacyHTTPS := server.Content[portIndex+1]
+			portIndexCurrent := mappingValueIndex(server, "port")
+			if legacyHTTPS.Kind == yaml.ScalarNode && portIndexCurrent >= 0 && server.Content[portIndexCurrent+1].Kind == yaml.ScalarNode {
+				httpsPort, httpsErr := strconv.Atoi(legacyHTTPS.Value)
+				port := server.Content[portIndexCurrent+1]
+				if httpsErr == nil && httpsPort > 0 && httpsPort <= 65535 && !strings.Contains(port.Value, ",") {
+					if httpPort, httpErr := strconv.Atoi(port.Value); httpErr == nil && httpPort > 0 && httpPort <= 65535 {
+						port.Value = fmt.Sprintf("%s,%d", port.Value, httpsPort)
+						port.Tag = "!!str"
+					}
+				}
+			}
+			server.Content = append(server.Content[:portIndex], server.Content[portIndex+2:]...)
+			changed = true
+		}
+	}
+	if loki, ok := yamlNodePath(root, []string{"metrics", "loki"}); ok && loki.Kind == yaml.MappingNode {
+		if tokenIndex := mappingValueIndex(loki, "token"); tokenIndex >= 0 && loki.Content[tokenIndex+1].Kind != yaml.MappingNode {
+			value := loki.Content[tokenIndex+1]
+			loki.Content[tokenIndex+1] = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{{Kind: yaml.ScalarNode, Tag: "!!str", Value: "push"}, value}}
+			changed = true
+		}
+	}
+	if scheduler, ok := yamlNodePath(root, []string{"scheduler"}); ok && scheduler.Kind == yaml.MappingNode {
+		if logRotationIndex := mappingValueIndex(scheduler, "log_rotation"); logRotationIndex >= 0 && scheduler.Content[logRotationIndex+1].Kind == yaml.MappingNode {
+			logRotation := scheduler.Content[logRotationIndex+1]
+			if mappingValueIndex(logRotation, "compress") >= 0 {
+				logNode := yamlNodePathOrCreate(root, []string{"log"})
+				if mappingValueIndex(logNode, "compress") < 0 && !yamlNodeExists(root, []string{"log", "audit", "compress"}) {
+					moveYAMLValue(logRotation, logNode, "compress", "compress")
+				} else {
+					deleteYAMLPath(root, []string{"scheduler", "log_rotation", "compress"})
+				}
+				changed = true
+			}
+			if len(logRotation.Content) == 0 {
+				deleteYAMLPath(root, []string{"scheduler", "log_rotation"})
+			}
+		}
+		knownTasks := DefaultConfig().Server.Scheduler.Tasks
+		allowed := map[string]struct{}{"enabled": {}, "schedule": {}, "retry_on_fail": {}, "retry_delay": {}, "timeout": {}}
+		for index := 0; index+1 < len(scheduler.Content); index += 2 {
+			id := scheduler.Content[index].Value
+			if id == "timezone" || id == "catch_up_window" || id == "tasks" {
+				continue
+			}
+			if _, known := knownTasks[id]; !known {
+				scheduler.Content = append(scheduler.Content[:index], scheduler.Content[index+2:]...)
+				index -= 2
+				changed = true
+				fmt.Fprintf(os.Stderr, "warning: removed unknown legacy scheduler task %s; original value remains in the configuration backup\n", id)
+				continue
+			}
+			task := scheduler.Content[index+1]
+			if task.Kind == yaml.ScalarNode {
+				if task.Tag != "!!str" || strings.TrimSpace(task.Value) == "" {
+					scheduler.Content = append(scheduler.Content[:index], scheduler.Content[index+2:]...)
+					index -= 2
+					changed = true
+					fmt.Fprintf(os.Stderr, "warning: removed malformed legacy schedule for task %s; original value remains in the configuration backup\n", id)
+					continue
+				}
+				scheduler.Content[index+1] = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{{Kind: yaml.ScalarNode, Tag: "!!str", Value: "schedule"}, task}}
+				changed = true
+				task = scheduler.Content[index+1]
+			}
+			if task.Kind != yaml.MappingNode {
+				continue
+			}
+			for taskIndex := 0; taskIndex+1 < len(task.Content); taskIndex += 2 {
+				if _, ok := allowed[task.Content[taskIndex].Value]; !ok {
+					task.Content = append(task.Content[:taskIndex], task.Content[taskIndex+2:]...)
+					taskIndex -= 2
+					changed = true
+				}
+			}
+		}
+	}
+	if db, ok := yamlNodePath(root, []string{"db"}); ok && db.Kind == yaml.MappingNode {
+		if moveYAMLValue(db, db, "type", "driver") {
+			changed = true
+		}
+		if primaryIndex := mappingValueIndex(db, "primary"); primaryIndex >= 0 && db.Content[primaryIndex+1].Kind == yaml.MappingNode {
+			primary := db.Content[primaryIndex+1]
+			for index := 0; index+1 < len(primary.Content); index += 2 {
+				key := primary.Content[index].Value
+				if mappingValueIndex(db, key) < 0 {
+					db.Content = append(db.Content, primary.Content[index], primary.Content[index+1])
+				}
+			}
+			db.Content = append(db.Content[:primaryIndex], db.Content[primaryIndex+2:]...)
+			changed = true
+		}
+	}
+	if logNode, ok := yamlNodePath(root, []string{"log"}); ok && logNode.Kind == yaml.MappingNode {
+		if oldIndex := mappingValueIndex(logNode, "access_format"); oldIndex >= 0 {
+			access := yamlNodePathOrCreate(logNode, []string{"access"})
+			if moveYAMLValue(logNode, access, "access_format", "type") {
+				changed = true
+			}
+		}
+		for index := 0; index+1 < len(logNode.Content); index += 2 {
+			value := logNode.Content[index+1]
+			if value.Kind != yaml.MappingNode {
+				continue
+			}
+			for oldKey, newKey := range map[string]string{"filename": "file", "format": "type"} {
+				if moveYAMLValue(value, value, oldKey, newKey) {
+					changed = true
+				}
+			}
+		}
+	}
+	return changed
+}
+
+func yamlNodeExists(root *yaml.Node, path []string) bool {
+	if len(path) == 0 {
+		return false
+	}
+	parent, ok := yamlNodePath(root, path[:len(path)-1])
+	return ok && mappingValueIndex(parent, path[len(path)-1]) >= 0
+}
+
+func moveYAMLSubtree(root *yaml.Node, from, to []string) bool {
+	sourceParent, ok := yamlNodePath(root, from[:len(from)-1])
+	if !ok || sourceParent.Kind != yaml.MappingNode {
+		return false
+	}
+	index := mappingValueIndex(sourceParent, from[len(from)-1])
+	if index < 0 || sourceParent.Content[index+1].Kind != yaml.MappingNode {
+		return false
+	}
+	source := sourceParent.Content[index+1]
+	destination := yamlNodePathOrCreate(root, to[:len(to)-1])
+	changed := false
+	for childIndex := 0; childIndex+1 < len(source.Content); childIndex += 2 {
+		key := to[len(to)-1] + "_" + source.Content[childIndex].Value
+		if mappingValueIndex(destination, key) < 0 {
+			destination.Content = append(destination.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, source.Content[childIndex+1])
+		}
+		changed = true
+	}
+	if changed {
+		sourceParent.Content = append(sourceParent.Content[:index], sourceParent.Content[index+2:]...)
+	}
+	return changed
+}
+
+func moveYAMLPathIfEmpty(root *yaml.Node, from, to []string) bool {
+	sourceParent, ok := yamlNodePath(root, from[:len(from)-1])
+	if !ok {
+		return false
+	}
+	sourceIndex := mappingValueIndex(sourceParent, from[len(from)-1])
+	if sourceIndex < 0 {
+		return false
+	}
+	destinationParent := yamlNodePathOrCreate(root, to[:len(to)-1])
+	destinationIndex := mappingValueIndex(destinationParent, to[len(to)-1])
+	if destinationIndex < 0 || destinationParent.Content[destinationIndex+1].Kind == yaml.ScalarNode && strings.TrimSpace(destinationParent.Content[destinationIndex+1].Value) == "" {
+		if destinationIndex >= 0 {
+			destinationParent.Content[destinationIndex+1] = sourceParent.Content[sourceIndex+1]
+		} else {
+			destinationParent.Content = append(destinationParent.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: to[len(to)-1]}, sourceParent.Content[sourceIndex+1])
+		}
+	}
+	sourceParent.Content = append(sourceParent.Content[:sourceIndex], sourceParent.Content[sourceIndex+2:]...)
+	return true
+}
+
+func deleteYAMLPath(root *yaml.Node, path []string) bool {
+	if len(path) == 0 {
+		return false
+	}
+	parent, ok := yamlNodePath(root, path[:len(path)-1])
+	if !ok {
+		return false
+	}
+	index := mappingValueIndex(parent, path[len(path)-1])
+	if index < 0 {
+		return false
+	}
+	parent.Content = append(parent.Content[:index], parent.Content[index+2:]...)
+	for length := len(path) - 1; length > 1; length-- {
+		childPath := path[:length]
+		child, ok := yamlNodePath(root, childPath)
+		if !ok || child.Kind != yaml.MappingNode || len(child.Content) != 0 {
+			break
+		}
+		owner, ok := yamlNodePath(root, childPath[:len(childPath)-1])
+		if !ok {
+			break
+		}
+		childIndex := mappingValueIndex(owner, childPath[len(childPath)-1])
+		if childIndex < 0 {
+			break
+		}
+		owner.Content = append(owner.Content[:childIndex], owner.Content[childIndex+2:]...)
+	}
+	return true
+}
+
+func yamlNodePath(root *yaml.Node, path []string) (*yaml.Node, bool) {
+	current := root
+	for _, key := range path {
+		index := mappingValueIndex(current, key)
+		if index < 0 || current.Content[index+1].Kind != yaml.MappingNode {
+			return nil, false
+		}
+		current = current.Content[index+1]
+	}
+	return current, true
+}
+
+func yamlNodePathOrCreate(root *yaml.Node, path []string) *yaml.Node {
+	current := root
+	for _, key := range path {
+		index := mappingValueIndex(current, key)
+		if index < 0 {
+			current.Content = append(current.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"})
+			index = len(current.Content) - 2
+		}
+		if current.Content[index+1].Kind != yaml.MappingNode {
+			current.Content[index+1] = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		}
+		current = current.Content[index+1]
+	}
+	return current
+}
+
+func moveYAMLPath(root *yaml.Node, from, to []string) bool {
+	if len(from) == 0 || len(to) == 0 {
+		return false
+	}
+	sourceParent, ok := yamlNodePath(root, from[:len(from)-1])
+	if !ok {
+		return false
+	}
+	sourceIndex := mappingValueIndex(sourceParent, from[len(from)-1])
+	if sourceIndex < 0 {
+		return false
+	}
+	destinationParent := yamlNodePathOrCreate(root, to[:len(to)-1])
+	destinationIndex := mappingValueIndex(destinationParent, to[len(to)-1])
+	if destinationIndex < 0 {
+		destinationParent.Content = append(destinationParent.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: to[len(to)-1]}, sourceParent.Content[sourceIndex+1])
+	} else if destinationParent.Content[destinationIndex+1].Kind == yaml.MappingNode && sourceParent.Content[sourceIndex+1].Kind == yaml.MappingNode {
+		mergeYAMLNodes(destinationParent.Content[destinationIndex+1], sourceParent.Content[sourceIndex+1])
+	}
+	sourceParent.Content = append(sourceParent.Content[:sourceIndex], sourceParent.Content[sourceIndex+2:]...)
+	return true
+}
+
+func migrateLegacySMTPNodes(root *yaml.Node) bool {
+	notifyIndex := mappingValueIndex(root, "notify")
+	if notifyIndex < 0 || root.Content[notifyIndex+1].Kind != yaml.MappingNode {
+		return false
+	}
+	notify := root.Content[notifyIndex+1]
+	emailIndex := mappingValueIndex(notify, "email")
+	if emailIndex < 0 {
+		legacyEmail := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: notify.Content}
+		notify.Content = []*yaml.Node{{Kind: yaml.ScalarNode, Tag: "!!str", Value: "email"}, legacyEmail}
+		emailIndex = 0
+	}
+	if notify.Content[emailIndex+1].Kind != yaml.MappingNode {
+		return false
+	}
+	email := notify.Content[emailIndex+1]
+	changed := false
+	if smtpIndex := mappingValueIndex(email, "smtp"); smtpIndex >= 0 && email.Content[smtpIndex+1].Kind == yaml.MappingNode {
+		smtp := email.Content[smtpIndex+1]
+		for source, destination := range map[string]string{"host": "smtp_host", "port": "smtp_port", "username": "smtp_username", "password": "smtp_password", "tls": "smtp_tls"} {
+			if moveYAMLValue(smtp, email, source, destination) {
+				changed = true
+			}
+		}
+		if len(smtp.Content) == 0 {
+			email.Content = append(email.Content[:smtpIndex], email.Content[smtpIndex+2:]...)
+		}
+	}
+	if fromIndex := mappingValueIndex(email, "from"); fromIndex >= 0 && email.Content[fromIndex+1].Kind == yaml.MappingNode {
+		from := email.Content[fromIndex+1]
+		for source, destination := range map[string]string{"name": "from_name", "email": "from_email"} {
+			if moveYAMLValue(from, email, source, destination) {
+				changed = true
+			}
+		}
+		if len(from.Content) == 0 {
+			email.Content = append(email.Content[:fromIndex], email.Content[fromIndex+2:]...)
+		}
+	}
+	return changed
+}
+
+func moveYAMLValue(source, destination *yaml.Node, sourceKey, destinationKey string) bool {
+	sourceIndex := mappingValueIndex(source, sourceKey)
+	if sourceIndex < 0 {
+		return false
+	}
+	if mappingValueIndex(destination, destinationKey) < 0 {
+		destination.Content = append(destination.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: destinationKey}, source.Content[sourceIndex+1])
+	}
+	source.Content = append(source.Content[:sourceIndex], source.Content[sourceIndex+2:]...)
+	return true
 }
 
 func mergeYAMLNodes(preferred, fallback *yaml.Node) bool {
@@ -1532,7 +1974,34 @@ func normalizeConfigMap(values map[string]any) map[string]any {
 		return nil
 	}
 	root := cloneConfigMap(values)
+	if legacyNode, ok := legacyConfigNode(root); ok && migrateLegacyConfigNode(legacyNode) {
+		if encoded, err := yaml.Marshal(legacyNode); err == nil {
+			var normalized map[string]any
+			if yaml.Unmarshal(encoded, &normalized) == nil {
+				root = normalized
+			}
+		}
+	}
 	server := nestedMap(root, "server")
+	if legacyEmail, ok := server["email"].(map[string]any); ok {
+		notifications := nestedMap(server, "notifications")
+		email := nestedMap(notifications, "email")
+		if smtp, ok := legacyEmail["smtp"].(map[string]any); ok {
+			for key, value := range smtp {
+				if _, exists := email["smtp_"+key]; !exists {
+					email["smtp_"+key] = value
+				}
+			}
+		}
+		for _, key := range []string{"from_name", "from_email"} {
+			if value, exists := legacyEmail[key]; exists {
+				if _, present := email[key]; !present {
+					email[key] = value
+				}
+			}
+		}
+		delete(server, "email")
+	}
 	sections := map[string]string{
 		"db": "database", "cache": "cache", "ssl": "ssl", "log": "logs", "metrics": "metrics",
 		"maintenance": "maintenance", "tor": "tor", "i2p": "i2p", "contact": "contact", "notify": "notifications",
@@ -1551,6 +2020,9 @@ func normalizeConfigMap(values map[string]any) map[string]any {
 		if !ok {
 			continue
 		}
+		if publicName == "scheduler" {
+			incoming = normalizeSchedulerMap(incoming)
+		}
 		current, _ := server[runtimeName].(map[string]any)
 		if current == nil {
 			current = make(map[string]any)
@@ -1558,6 +2030,24 @@ func normalizeConfigMap(values map[string]any) map[string]any {
 		mergeMaps(current, incoming)
 		server[runtimeName] = current
 		delete(root, publicName)
+	}
+	if notifications, ok := server["notifications"].(map[string]any); ok {
+		if email, ok := notifications["email"].(map[string]any); ok {
+			smtp := nestedMap(email, "smtp")
+			for publicName, runtimeName := range map[string]string{"smtp_host": "host", "smtp_port": "port", "smtp_username": "username", "smtp_password": "password", "smtp_tls": "tls"} {
+				if value, exists := email[publicName]; exists {
+					smtp[runtimeName] = value
+					delete(email, publicName)
+				}
+			}
+			from := nestedMap(email, "from")
+			for publicName, runtimeName := range map[string]string{"from_name": "name", "from_email": "email"} {
+				if value, exists := email[publicName]; exists {
+					from[runtimeName] = value
+					delete(email, publicName)
+				}
+			}
+		}
 	}
 	web, _ := root["web"].(map[string]any)
 	if web != nil {
@@ -1585,6 +2075,18 @@ func normalizeConfigMap(values map[string]any) map[string]any {
 		delete(root, "server")
 	}
 	return root
+}
+
+func legacyConfigNode(values map[string]any) (*yaml.Node, bool) {
+	encoded, err := yaml.Marshal(values)
+	if err != nil {
+		return nil, false
+	}
+	var document yaml.Node
+	if err := yaml.Unmarshal(encoded, &document); err != nil || len(document.Content) == 0 {
+		return nil, false
+	}
+	return document.Content[0], true
 }
 
 // canonicalConfigMap maps the runtime model back to the public configuration schema.
@@ -1619,6 +2121,35 @@ func canonicalConfigMap(values map[string]any) map[string]any {
 		}
 		delete(server, runtimeName)
 	}
+	if notifications, ok := root["notify"].(map[string]any); ok {
+		if email, ok := notifications["email"].(map[string]any); ok {
+			if smtp, ok := email["smtp"].(map[string]any); ok {
+				for runtimeName, publicName := range map[string]string{"host": "smtp_host", "port": "smtp_port", "username": "smtp_username", "password": "smtp_password", "tls": "smtp_tls"} {
+					if value, exists := smtp[runtimeName]; exists {
+						email[publicName] = value
+					}
+				}
+				delete(email, "smtp")
+			}
+			if from, ok := email["from"].(map[string]any); ok {
+				if value, exists := from["name"]; exists {
+					email["from_name"] = value
+				}
+				if value, exists := from["email"]; exists {
+					email["from_email"] = value
+				}
+				delete(email, "from")
+			}
+		}
+	}
+	if scheduler, ok := root["scheduler"].(map[string]any); ok {
+		if tasks, ok := scheduler["tasks"].(map[string]any); ok {
+			delete(scheduler, "tasks")
+			for id, task := range tasks {
+				scheduler[id] = task
+			}
+		}
+	}
 	if value, exists := server["pidfile"]; exists {
 		server["pid"] = value
 		delete(server, "pidfile")
@@ -1627,6 +2158,27 @@ func canonicalConfigMap(values map[string]any) map[string]any {
 		delete(root, "server")
 	} else {
 		root["server"] = server
+	}
+	return root
+}
+
+func normalizeSchedulerMap(values map[string]any) map[string]any {
+	root := cloneConfigMap(values)
+	tasks, _ := root["tasks"].(map[string]any)
+	if tasks == nil {
+		tasks = make(map[string]any)
+	}
+	known := DefaultConfig().Server.Scheduler.Tasks
+	for id := range known {
+		if task, exists := root[id]; exists {
+			if _, already := tasks[id]; !already {
+				tasks[id] = task
+			}
+			delete(root, id)
+		}
+	}
+	if len(tasks) > 0 {
+		root["tasks"] = tasks
 	}
 	return root
 }
@@ -1807,7 +2359,7 @@ func Save() error {
 	if current == nil || configPath == "" {
 		return fmt.Errorf("no configuration loaded")
 	}
-	return saveConfig(current, configPath)
+	return saveSettings(configPath, map[string]any{"server": map[string]any{"mode": current.Server.Mode}})
 }
 
 func SaveUpdate() error {
@@ -1816,7 +2368,7 @@ func SaveUpdate() error {
 	if current == nil || configPath == "" {
 		return fmt.Errorf("no configuration loaded")
 	}
-	return saveArea(configPath, "maintenance.yml", map[string]any{"server": map[string]any{"update": current.Server.Update}})
+	return saveSettings(configPath, map[string]any{"update": map[string]any{"branch": current.Server.Update.Branch}})
 }
 
 // SaveWebSecurity persists the web security area without rewriting unrelated configuration.
@@ -1826,7 +2378,11 @@ func SaveWebSecurity() error {
 	if current == nil || configPath == "" {
 		return fmt.Errorf("no configuration loaded")
 	}
-	return saveArea(configPath, "web.yml", map[string]any{"web": map[string]any{"security": current.Web.Security}})
+	settings, err := configMap(current.Web.Security)
+	if err != nil {
+		return fmt.Errorf("encode web security settings: %w", err)
+	}
+	return saveSettings(configPath, map[string]any{"web": map[string]any{"security": settings}})
 }
 
 // SaveEncryptionKey persists a rotated encryption key and version in secrets.yml.
@@ -1910,8 +2466,8 @@ func SaveSMTPDetection(host string, port int) error {
 	if current == nil || configPath == "" || strings.TrimSpace(host) == "" || port < 1 || port > 65535 {
 		return errors.New("valid SMTP detection and loaded configuration are required")
 	}
-	values := map[string]any{"server": map[string]any{"notifications": map[string]any{"email": map[string]any{"enabled": true, "smtp": map[string]any{"host": host, "port": port}}}}}
-	if err := saveArea(configPath, "notifications.yml", values); err != nil {
+	values := map[string]any{"notify": map[string]any{"email": map[string]any{"enabled": true, "smtp_host": host, "smtp_port": port}}}
+	if err := saveSettings(configPath, values); err != nil {
 		return err
 	}
 	current.Server.Notifications.Email.SMTP.Host = host
@@ -1966,26 +2522,159 @@ func generateConfigYAML(cfg *Config) string {
 	return "# Base configuration. Files in server.d/ override it, credentials are in secrets.yml; see docs/configuration.md.\n" + string(data)
 }
 
-func saveArea(configFile, name string, values map[string]any) error {
-	areaDirectory := filepath.Join(filepath.Dir(configFile), "server.d")
-	if err := os.MkdirAll(areaDirectory, 0o700); err != nil {
-		return fmt.Errorf("create configuration area directory: %w", err)
-	}
-	path := filepath.Join(areaDirectory, name)
-	existing, err := readConfigMap(path)
+func saveSettings(configFile string, values map[string]any) error {
+	paths := []string{configFile}
+	areaDir := filepath.Join(filepath.Dir(configFile), "server.d")
+	entries, err := os.ReadDir(areaDir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("read existing configuration area %s: %w", name, err)
+		return fmt.Errorf("read configuration drop-ins: %w", err)
 	}
-	if existing == nil {
-		existing = make(map[string]any)
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+	for _, entry := range entries {
+		ext := filepath.Ext(entry.Name())
+		if entry.IsDir() || (ext != ".yml" && ext != ".yaml") || strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		candidate := filepath.Join(areaDir, entry.Name())
+		info, err := os.Lstat(candidate)
+		if err == nil && info.Mode().IsRegular() {
+			paths = append(paths, candidate)
+		}
 	}
-	merged := normalizeConfigMap(existing)
-	mergeMaps(merged, normalizeConfigMap(values))
-	data, err := yaml.Marshal(canonicalConfigMap(merged))
+	updates := make(map[string]map[string]any)
+	collectSettingUpdates(values, nil, configFile, paths, updates)
+	for path, patch := range updates {
+		if err := updateConfigFile(path, patch); err != nil {
+			return fmt.Errorf("update configuration file %s: %w", path, err)
+		}
+	}
+	return nil
+}
+
+func collectSettingUpdates(values map[string]any, prefix []string, fallback string, paths []string, updates map[string]map[string]any) {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		path := append(append([]string(nil), prefix...), key)
+		if child, ok := values[key].(map[string]any); ok {
+			collectSettingUpdates(child, path, fallback, paths, updates)
+			continue
+		}
+		destination := fallback
+		for _, candidate := range paths {
+			fileValues, err := readConfigMap(candidate)
+			if err != nil {
+				continue
+			}
+			if value, found := getConfigPath(canonicalConfigMap(normalizeConfigMap(fileValues)), path); found && usableConfigSource(path, value) {
+				destination = candidate
+			}
+		}
+		if updates[destination] == nil {
+			updates[destination] = make(map[string]any)
+		}
+		putConfigPath(updates[destination], path, values[key])
+	}
+}
+
+func usableConfigSource(path []string, value any) bool {
+	if value == nil {
+		return false
+	}
+	switch typed := value.(type) {
+	case string:
+		if strings.TrimSpace(typed) == "" {
+			switch strings.Join(path, ".") {
+			case "server.baseurl", "db.url", "cache.url", "log.level", "web.cors", "web.security.contact":
+				return true
+			default:
+				return false
+			}
+		}
+		key := strings.Join(path, ".")
+		switch key {
+		case "server.mode":
+			return typed == "production" || typed == "development" || typed == "debug"
+		case "update.branch":
+			return typed == "stable" || typed == "beta" || typed == "devel"
+		}
+	case []any:
+		return len(typed) > 0
+	case map[string]any:
+		return len(typed) > 0
+	}
+	return true
+}
+
+func updateConfigFile(path string, values map[string]any) error {
+	var document yaml.Node
+	data, err := os.ReadFile(path)
+	missing := errors.Is(err, os.ErrNotExist)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err == nil {
+		if err := yaml.Unmarshal(data, &document); err != nil {
+			return err
+		}
+	}
+	if len(document.Content) == 0 {
+		document.Content = []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}
+	}
+	if document.Content[0].Kind != yaml.MappingNode {
+		return errors.New("configuration root must be a mapping")
+	}
+	patchYAMLNode(document.Content[0], values)
+	encoded, err := yaml.Marshal(&document)
 	if err != nil {
-		return fmt.Errorf("encode configuration area %s: %w", name, err)
+		return err
 	}
-	return writePrivateAtomic(path, data)
+	if path == configPath && missing {
+		encoded = append([]byte(configHeader), encoded...)
+	}
+	return writePrivateAtomic(path, encoded)
+}
+
+func patchYAMLNode(node *yaml.Node, values map[string]any) {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		value := values[key]
+		index := mappingValueIndex(node, key)
+		if child, ok := value.(map[string]any); ok {
+			if index < 0 {
+				node.Content = append(node.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"})
+				index = len(node.Content) - 2
+			}
+			if node.Content[index+1].Kind != yaml.MappingNode {
+				node.Content[index+1] = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+			}
+			patchYAMLNode(node.Content[index+1], child)
+			continue
+		}
+		encoded, err := yaml.Marshal(value)
+		if err != nil {
+			continue
+		}
+		var replacement yaml.Node
+		if yaml.Unmarshal(encoded, &replacement) != nil || len(replacement.Content) == 0 {
+			continue
+		}
+		if index < 0 {
+			node.Content = append(node.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, replacement.Content[0])
+		} else {
+			replacement.Content[0].HeadComment = node.Content[index+1].HeadComment
+			replacement.Content[0].LineComment = node.Content[index+1].LineComment
+			replacement.Content[0].FootComment = node.Content[index+1].FootComment
+			node.Content[index+1] = replacement.Content[0]
+		}
+	}
 }
 
 func writePrivateAtomic(path string, data []byte) error {

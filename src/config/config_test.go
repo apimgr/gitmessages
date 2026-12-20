@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/base64"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -204,7 +205,7 @@ func TestLoadSecurityFeedAndSchedulerConfiguration(t *testing.T) {
 	if err := os.Mkdir(areaDirectory, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	security := "server:\n  geoip:\n    enabled: false\n    deny_countries: [CN]\n  security:\n    reports:\n      retention_days: 180\n    allowlist:\n      - cidr: 192.0.2.1\n        description: monitor\n    blocklists:\n      enabled: true\n      extra_sources:\n        - id: example\n          type: domain\n          url: https://feeds.example.test/domains.txt\n          enabled: true\n        - id: disabled_feed\n          type: ip\n          url: https://feeds.example.test/disabled.txt\n          enabled: false\n        - id: default_enabled\n          type: ip\n          url: https://feeds.example.test/default.txt\ndata:\n  cve:\n    source: https://nvd.example.test/feed\n  trivy:\n    enabled: true\n    source: ghcr.io/example/trivy-db:2\n"
+	security := "server:\n  geoip:\n    deny_countries: [CN]\n  security:\n    reports:\n      retention_days: 180\n    allowlist:\n      - cidr: 192.0.2.1\n        description: monitor\n    blocklists:\n      enabled: true\n      extra_sources:\n        - id: example\n          type: domain\n          url: https://feeds.example.test/domains.txt\n          enabled: true\n        - id: disabled_feed\n          type: ip\n          url: https://feeds.example.test/disabled.txt\n          enabled: false\n        - id: default_enabled\n          type: ip\n          url: https://feeds.example.test/default.txt\ndata:\n  cve:\n    source: https://nvd.example.test/feed\n  trivy:\n    enabled: true\n    source: ghcr.io/example/trivy-db:2\n"
 	maintenance := "server:\n  scheduler:\n    timezone: UTC\n    catch_up_window: 2h\n    tasks:\n      backup_hourly:\n        enabled: true\n"
 	if err := os.WriteFile(filepath.Join(areaDirectory, "security.yml"), []byte(security), 0o600); err != nil {
 		t.Fatal(err)
@@ -216,7 +217,7 @@ func TestLoadSecurityFeedAndSchedulerConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Server.GeoIP.Enabled || len(cfg.Server.GeoIP.DenyCountries) != 1 || cfg.Server.GeoIP.DenyCountries[0] != "CN" {
+	if !cfg.Server.GeoIP.Enabled || len(cfg.Server.GeoIP.DenyCountries) != 1 || cfg.Server.GeoIP.DenyCountries[0] != "CN" {
 		t.Errorf("GeoIP configuration was not loaded: %+v", cfg.Server.GeoIP)
 	}
 	if len(cfg.Server.Security.Allowlist) != 1 || cfg.Server.Security.Allowlist[0].Description != "monitor" {
@@ -621,7 +622,7 @@ func TestLoad_UnknownSetting(t *testing.T) {
 	}
 }
 
-func TestSaveSMTPDetectionPersistsRelayToNotificationsArea(t *testing.T) {
+func TestSaveSMTPDetectionPersistsRelayToBaseConfig(t *testing.T) {
 	path := filepath.Join(projectTestDir(t), "server.yml")
 	if _, err := Load(path); err != nil {
 		t.Fatal(err)
@@ -632,7 +633,7 @@ func TestSaveSMTPDetectionPersistsRelayToNotificationsArea(t *testing.T) {
 	if got := Get().Server.Notifications.Email.SMTP.Host; got != "mail.example.test" {
 		t.Fatalf("current SMTP host = %q", got)
 	}
-	contents, err := os.ReadFile(filepath.Join(filepath.Dir(path), "server.d", "notifications.yml"))
+	contents, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -645,7 +646,10 @@ func TestSaveSMTPDetectionPersistsRelayToNotificationsArea(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(encoded), "mail.example.test") || !strings.Contains(string(encoded), "587") {
-		t.Fatalf("notifications area did not persist SMTP relay: %s", contents)
+		t.Fatalf("server.yml did not persist SMTP relay: %s", contents)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(path), "server.d")); !os.IsNotExist(err) {
+		t.Fatalf("SMTP detection created server.d: %v", err)
 	}
 }
 
@@ -1060,7 +1064,7 @@ func TestLoadEncryptsMigratedDNSCredentials(t *testing.T) {
 	}
 }
 
-func TestSaveUpdateWritesMaintenanceArea(t *testing.T) {
+func TestSaveUpdateWritesBaseWhenDefaultSuppliesValue(t *testing.T) {
 	tmp := projectTestDir(t)
 	path := filepath.Join(tmp, "server.yml")
 	if _, err := Load(path); err != nil {
@@ -1070,12 +1074,241 @@ func TestSaveUpdateWritesMaintenanceArea(t *testing.T) {
 	if err := SaveUpdate(); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join(tmp, "server.d", "maintenance.yml"))
+	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(data), "branch: beta") {
-		t.Fatalf("maintenance area does not contain update branch: %s", data)
+		t.Fatalf("server.yml does not contain update branch: %s", data)
+	}
+	if _, err := os.Stat(filepath.Join(tmp, "server.d")); !os.IsNotExist(err) {
+		t.Fatalf("save created server.d: %v", err)
+	}
+}
+
+func TestSaveUpdateWritesDropInThatSuppliesValue(t *testing.T) {
+	tmp := projectTestDir(t)
+	path := filepath.Join(tmp, "server.yml")
+	if err := os.WriteFile(path, []byte("update:\n  branch: stable\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropin := filepath.Join(tmp, "server.d", "release.yml")
+	if err := os.MkdirAll(filepath.Dir(dropin), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dropin, []byte("update:\n  branch: beta\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err != nil {
+		t.Fatal(err)
+	}
+	current.Server.Update.Branch = "nightly"
+	if err := SaveUpdate(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(dropin)
+	if err != nil || !strings.Contains(string(data), "branch: nightly") {
+		t.Fatalf("supplying drop-in was not updated: %s, %v", data, err)
+	}
+	base, err := os.ReadFile(path)
+	if err != nil || strings.Contains(string(base), "branch: nightly") {
+		t.Fatalf("non-supplying base file was changed: %s, %v", base, err)
+	}
+}
+
+func TestSaveSettingsIgnoresEmptyDropInWhenChoosingSource(t *testing.T) {
+	directory := t.TempDir()
+	configPath := filepath.Join(directory, "server.yml")
+	areaPath := filepath.Join(directory, "server.d", "release.yml")
+	if err := os.MkdirAll(filepath.Dir(areaPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, []byte("update:\n  branch: beta\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(areaPath, []byte("update:\n  branch: ''\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveSettings(configPath, map[string]any{"update": map[string]any{"branch": "stable"}}); err != nil {
+		t.Fatal(err)
+	}
+	base, err := os.ReadFile(configPath)
+	if err != nil || !strings.Contains(string(base), "branch: stable") {
+		t.Fatalf("effective base source was not updated: %s, %v", base, err)
+	}
+	area, err := os.ReadFile(areaPath)
+	if err != nil || !strings.Contains(string(area), "branch: ''") {
+		t.Fatalf("empty drop-in value was incorrectly treated as effective: %s, %v", area, err)
+	}
+}
+
+func TestMigrateLegacyConfigFilesMigratesDropInsInPlace(t *testing.T) {
+	directory := t.TempDir()
+	configPath := filepath.Join(directory, "server.yml")
+	dropin := filepath.Join(directory, "server.d", "10-legacy.yml")
+	if err := os.MkdirAll(filepath.Dir(dropin), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	original := []byte("server:\n  database:\n    driver: sqlite\n")
+	if err := os.WriteFile(dropin, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateLegacyConfigFiles(configPath); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(dropin)
+	if err != nil || strings.Contains(string(data), "database:") || !strings.Contains(string(data), "db:") {
+		t.Fatalf("drop-in was not migrated in place: %s, %v", data, err)
+	}
+	backup, err := os.ReadFile(dropin + ".bak")
+	if err != nil || string(backup) != string(original) {
+		t.Fatalf("drop-in backup does not preserve original bytes: %s, %v", backup, err)
+	}
+}
+
+func TestLoadUsesLegacyValuesFromSymlinkedDropInWithoutRewritingIt(t *testing.T) {
+	directory := projectTestDir(t)
+	configPath := filepath.Join(directory, "server.yml")
+	if err := os.WriteFile(configPath, []byte("server: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropInDirectory := filepath.Join(directory, "server.d")
+	if err := os.MkdirAll(dropInDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dropInDirectory, ".managed-notifications.yml")
+	original := []byte("server:\n  email:\n    smtp:\n      host: relay.example.test\n      port: 2526\n")
+	if err := os.WriteFile(target, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(dropInDirectory, "notifications.yml")); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Server.Notifications.Email.SMTP.Host != "relay.example.test" || loaded.Server.Notifications.Email.SMTP.Port != 2526 {
+		t.Fatalf("read-only legacy drop-in values were not normalized: %+v", loaded.Server.Notifications.Email.SMTP)
+	}
+	data, err := os.ReadFile(target)
+	if err != nil || string(data) != string(original) {
+		t.Fatalf("symlink target was rewritten during migration: %s, %v", data, err)
+	}
+}
+
+func TestLoadMigratesLegacySMTPFieldsToCanonicalKeys(t *testing.T) {
+	directory := projectTestDir(t)
+	path := filepath.Join(directory, "server.yml")
+	legacy := "server:\n  email:\n    smtp:\n      host: mail.example.test\n      port: 2525\n      username: relay-user\n      password: relay-password\n      tls: starttls\n    from_name: Git Messages\n    from_email: sender@example.test\n"
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Server.Notifications.Email.SMTP.Host != "mail.example.test" || loaded.Server.Notifications.Email.SMTP.Port != 2525 || loaded.Server.Notifications.Email.SMTP.Username != "relay-user" || loaded.Server.Notifications.Email.SMTP.TLS != "starttls" {
+		t.Fatalf("legacy SMTP settings were not loaded: %+v", loaded.Server.Notifications.Email.SMTP)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"smtp_host", "smtp_port", "smtp_username", "smtp_tls", "from_name", "from_email"} {
+		if !strings.Contains(string(data), key+":") {
+			t.Errorf("canonical SMTP key %q was not written in place: %s", key, data)
+		}
+	}
+	if strings.Contains(string(data), "relay-password") || strings.Contains(string(data), "  smtp:\n") {
+		t.Fatalf("legacy SMTP credential or nested section remains in server.yml: %s", data)
+	}
+	secrets, err := os.ReadFile(filepath.Join(directory, "secrets.yml"))
+	if err != nil || !strings.Contains(string(secrets), "relay-password") {
+		t.Fatalf("legacy SMTP credential was not moved to secrets.yml: %s, %v", secrets, err)
+	}
+}
+
+func TestMigrateLegacyConfigFileRenamesSpecificLegacyAliases(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "server.yml")
+	legacy := "server:\n  database:\n    type: postgres\n    primary:\n      host: db.example.test\n  logging:\n    access_format: nginx\n    access:\n      filename: requests.log\n  seo:\n    opengraph:\n      image: https://example.test/old.png\n    twitter:\n      site: '@gitmessages'\n  security_headers:\n    hsts: true\n    hsts_max_age: 86400\n"
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateLegacyConfigFile(path); err != nil {
+		t.Fatal(err)
+	}
+	values, err := readConfigMap(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []struct {
+		path []string
+		want string
+	}{{[]string{"db", "driver"}, "postgres"}, {[]string{"db", "host"}, "db.example.test"}, {[]string{"log", "access", "type"}, "nginx"}, {[]string{"log", "access", "file"}, "requests.log"}, {[]string{"seo", "og_image"}, "https://example.test/old.png"}, {[]string{"seo", "twitter_handle"}, "@gitmessages"}, {[]string{"web", "hsts", "enabled"}, "true"}, {[]string{"web", "hsts", "max_age_seconds"}, "86400"}} {
+		got, ok := getConfigPath(values, key.path)
+		if !ok || fmt.Sprint(got) != key.want {
+			t.Errorf("migrated %v = %v (found %t), want %q", key.path, got, ok, key.want)
+		}
+	}
+}
+
+func TestMigrateLegacyNestedSecurityAndPageContent(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "server.yml")
+	legacy := "server:\n  security:\n    nel:\n      max_age: 60\n      include_subdomains: false\n    headers:\n      clear_site_data:\n        cache: true\n      x_frame_options: DENY\n  pages:\n    about:\n      content: About text\n  branding:\n    footer_text: '<b>footer</b>'\nweb:\n  footer:\n    custom_html: '<i>legacy footer</i>'\n"
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateLegacyConfigFile(path); err != nil {
+		t.Fatal(err)
+	}
+	values, err := readConfigMap(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []struct{ path, value string }{
+		{"web.headers.nel_max_age", "60"},
+		{"web.headers.nel_include_subdomains", "false"},
+		{"web.headers.clear_site_data_cache", "true"},
+		{"branding.content.about.body", "About text"},
+		{"branding.content.about.format", "md"},
+		{"branding.content.footer.body", "<i>legacy footer</i>"},
+		{"branding.content.footer.format", "html"},
+	} {
+		got, ok := getConfigPath(values, strings.Split(expected.path, "."))
+		if !ok || fmt.Sprint(got) != expected.value {
+			t.Errorf("migrated %s = %v (found %t), want %q", expected.path, got, ok, expected.value)
+		}
+	}
+	if _, ok := getConfigPath(values, []string{"security", "headers"}); ok {
+		t.Error("retired security headers remained after migration")
+	}
+}
+
+func TestMigrateLegacyConfigFileRemovesRetiredKeysAndBacksThemUp(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "server.yml")
+	legacy := "server:\n  maintenance_mode: true\n  admin:\n    password: old-password\n    path: /admin\nweb:\n  honor_dnt: true\n  robots:\n    ai_bots: [oldbot]\nlimit:\n  enabled: false\n  requests: 20\n"
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateLegacyConfigFile(path); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, retired := range []string{"maintenance_mode", "password", "path:", "honor_dnt", "ai_bots", "enabled: false", "requests:"} {
+		if strings.Contains(string(data), retired) {
+			t.Errorf("retired key %q remains in migrated config: %s", retired, data)
+		}
+	}
+	backup, err := os.ReadFile(path + ".bak")
+	if err != nil || string(backup) != legacy {
+		t.Fatalf("backup does not preserve retired keys and original bytes: %s, %v", backup, err)
 	}
 }
 
