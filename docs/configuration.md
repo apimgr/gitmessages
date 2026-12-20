@@ -6,7 +6,7 @@ This reference documents the server and CLI settings supported by Git Messages. 
 
 The server reads `server.yml` from the platform configuration directory. Select another directory with `--config DIR` or `CONFIG_DIR`. Settings merge in this order: built-in defaults, `server.yml`, regular `server.d/*.yml` and `server.d/*.yaml` files sorted by filename, then `secrets.yml`. Maps merge recursively; later scalar and list values replace earlier values. CLI flags and environment overrides take precedence for the settings they support.
 
-`server.yml` is intended for node-local settings. Area files in `server.d/` hold web, security, contact, notification, overlay, and other settings. The loader migrates recognized legacy sections and secrets from a combined `server.yml`; it keeps a private `server.yml.bak` during migration. Store credentials in `secrets.yml`. Configuration files are owner-only and `server.d/` is private.
+`server.yml` is the base file. Operator-managed drop-ins in `server.d/` override it in filename order; the application never creates a drop-in. When an application command changes a setting, it updates the file that supplies that setting, or `server.yml` when only the built-in default supplies it. It does not fall back to another file if the supplying file cannot be written. Store credentials in `secrets.yml`. Configuration files are owner-only and `server.d/` is private.
 
 | Platform/runtime | Default configuration directory |
 |---|---|
@@ -32,7 +32,7 @@ Use this layout for a drop-in:
     └── i2p.yml
 ```
 
-Area names are conventions; the loader accepts supported settings in any merged YAML file. Do not put credentials in a drop-in. Supported legacy keys are migrated before validation; any remaining unknown key causes configuration loading to fail.
+Area names are conventions; the loader accepts supported settings in any merged YAML file. Do not put credentials in a drop-in. Supported legacy keys are migrated in place in `server.yml` and each regular YAML drop-in, with a private byte-for-byte `.bak` beside each changed file. The loader keeps legacy values active when a read-only directory prevents migration. Any remaining unknown key causes configuration loading to fail.
 
 ## Server settings
 
