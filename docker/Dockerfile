@@ -18,7 +18,7 @@ ARG COMMIT_ID=N/A
 ARG BUILD_DATE
 ARG BUILD_EPOCH
 ARG LICENSE=MIT
-RUN apk add --no-cache bash ca-certificates curl git i2pd shadow tini tor tzdata
+RUN apk upgrade --no-cache && apk add --no-cache bash ca-certificates curl git i2pd shadow tini tor tzdata
 COPY --from=builder /out/gitmessages /usr/local/bin/gitmessages
 COPY docker/rootfs/ /
 COPY docker/Dockerfile /root/Dockerfile
