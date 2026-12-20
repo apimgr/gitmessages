@@ -168,7 +168,7 @@ func buildHealthResponse() (healthResponse, int) {
 		Status:  status, PendingRestart: pendingRestart, RestartReason: restartReasons, Maintenance: maintenanceDetails,
 		Version: serverVersion, GoVersion: runtime.Version(),
 		Build: healthBuild{Commit: serverCommit, Date: buildDate},
-		Mode:  string(mode.Get()), Uptime: compactHealthUptime(time.Since(serverStartedAt)),
+		Mode:  mode.GetAppModeString(), Uptime: compactHealthUptime(time.Since(serverStartedAt)),
 		Timestamp: time.Now().UTC().Truncate(time.Second).Format(time.RFC3339),
 		Features:  features, Checks: checks,
 		Stats: stats,

@@ -1,6 +1,6 @@
 # Internal metrics
 
-Git Messages exposes Prometheus-compatible operational metrics when `server.metrics.enabled` is enabled. The metrics routes are internal operator endpoints. Restrict them at the firewall or reverse proxy so only the monitoring network can reach them.
+Git Messages exposes Prometheus-compatible operational metrics when `metrics.enabled` is enabled. The metrics routes are internal operator endpoints. Restrict them at the firewall or reverse proxy so only the monitoring network can reach them.
 
 ## Endpoints
 
@@ -8,12 +8,12 @@ All routes accept `GET` and require a service-specific bearer token in the `Auth
 
 | Endpoint | Token | Response |
 |---|---|---|
-| `/server/metrics` and `/server/metrics/prometheus` | `server.metrics.auth.tokens.prometheus` | Prometheus text exposition |
-| `/server/metrics/grafana` | `server.metrics.auth.tokens.grafana` | Importable Grafana dashboard JSON |
-| `/server/metrics/loki` | `server.metrics.auth.tokens.loki` | Recent request events in Loki push-stream JSON |
+| `/server/metrics` and `/server/metrics/prometheus` | `metrics.auth.tokens.prometheus` | Prometheus text exposition |
+| `/server/metrics/grafana` | `metrics.auth.tokens.grafana` | Importable Grafana dashboard JSON |
+| `/server/metrics/loki` | `metrics.auth.tokens.loki` | Recent request events in Loki push-stream JSON |
 | `/api/{api_version}/server/metrics[/{service}]` | Per service | Versioned aliases |
 | `/api/metrics[/{service}]` | Per service | Unversioned aliases |
-| `/metrics[/{service}]` | Per service | Root aliases, controlled by `server.metrics.root.enabled` |
+| `/metrics[/{service}]` | Per service | Root aliases, controlled by `metrics.root.enabled` |
 
 The aliases invoke the same handler and do not redirect. The Prometheus endpoint includes application uptime/build information, HTTP request count, request duration and size, active requests, rate-limit totals, authentication attempts for metrics, operator, and owner tokens, live counts of active primary and linked owner tokens, successful commit-message builds, Tor status, database queries/errors/connection pool use, scheduler executions/duration/running state, Go runtime values, and host memory, CPU, and data-directory disk values on supported platforms. Authentication labels use only the bounded method and `success`/`failed` status. Database labels contain only the SQL operation, table, and bounded error type; SQL text and parameters are never exported. SQLite lock contention lasting over one second increments `gitmessages_db_busy_total`, observes the write wait in `gitmessages_db_write_wait_seconds`, and logs `db.busy` with the wait duration and caller. Scheduler labels use registered task IDs. The Loki route serves bounded application log lines and request events; credentials are redacted, and request events omit headers, query strings, and client IP addresses.
 
@@ -25,24 +25,23 @@ The business metric `gitmessages_commit_message_builds_total` counts successful 
 
 ## Configuration
 
-Metrics are disabled by default. Enable them in `yaml.d/metrics.yml`:
+Metrics are disabled by default. Enable them in `server.yml` or an operator-managed `server.d/` drop-in:
 
 ```yaml
-server:
-  metrics:
+metrics:
+  enabled: true
+  root:
     enabled: true
-    root:
-      enabled: true
-    auth:
-      allow_unauthenticated: false
-    include_system: true
-    include_runtime: true
-    loki:
-      max_entries: 1000
-      max_age: 1h
+  auth:
+    allow_unauthenticated: false
+  include_system: true
+  include_runtime: true
+  loki:
+    max_entries: 1000
+    max_age: 1h
 ```
 
-Each service uses an independent token. Configuration loading generates missing tokens and persists them under `server.metrics.auth.tokens` in `secrets.yml`; do not copy those values into public configuration or source control. Setting `allow_unauthenticated: true` bypasses token checks and is suitable only when network controls already restrict access.
+Each service uses an independent token. Configuration loading generates missing tokens and persists them under `metrics.auth.tokens` in `secrets.yml`; do not copy those values into public configuration or source control. Setting `allow_unauthenticated: true` bypasses token checks and is suitable only when network controls already restrict access.
 
 ## Prometheus scrape example
 

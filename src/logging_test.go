@@ -13,7 +13,7 @@ func TestConfigureStructuredLoggerUsesModeDefault(t *testing.T) {
 	previous := slog.Default()
 	t.Cleanup(func() { slog.SetDefault(previous) })
 
-	mode.InitializeWithConfig("production", "", nil)
+	mode.InitializeAppModeWithConfig("production", "", nil)
 	if err := configureStructuredLogger(""); err != nil {
 		t.Fatal(err)
 	}
@@ -22,7 +22,7 @@ func TestConfigureStructuredLoggerUsesModeDefault(t *testing.T) {
 	}
 
 	debugOverride := true
-	mode.InitializeWithConfig("production", "", &debugOverride)
+	mode.InitializeAppModeWithConfig("production", "", &debugOverride)
 	if err := configureStructuredLogger(""); err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +30,7 @@ func TestConfigureStructuredLoggerUsesModeDefault(t *testing.T) {
 		t.Fatal("explicit debug flag did not enable debug logging in production")
 	}
 
-	mode.InitializeWithConfig("development", "", nil)
+	mode.InitializeAppModeWithConfig("development", "", nil)
 	if err := configureStructuredLogger(""); err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestConfigureStructuredLoggerUsesModeDefault(t *testing.T) {
 func TestConfigureStructuredLoggerHonorsExplicitLevel(t *testing.T) {
 	previous := slog.Default()
 	t.Cleanup(func() { slog.SetDefault(previous) })
-	mode.InitializeWithConfig("development", "", nil)
+	mode.InitializeAppModeWithConfig("development", "", nil)
 
 	if err := configureStructuredLogger("error"); err != nil {
 		t.Fatal(err)

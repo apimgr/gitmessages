@@ -19,7 +19,9 @@ Installing a service asks before using detected administrator access. If escalat
 
 Binding to a port below `1024` asks for elevation before startup, including daemon mode. If no escalation method is available or the request is declined, configure a port `1024` or higher.
 
-Email commands validate or send operator email using the configured SMTP relay. `email test --dry-run` previews and validates every embedded or overridden template without sending. `email test` sends the test template to `server.notifications.email.reply_to`; `--to ADDRESS` selects a one-off recipient. A real test send requires a working SMTP relay.
+`--mode {production|development|debug}` overrides `MODE`, then `server.mode`, then the production default for this process only. It does not edit configuration. The independent debug flag uses explicit `--debug` first, then a non-empty `DEBUG` value, then defaults on only when the selected mode is `debug`; development mode alone never enables debug endpoints. `--debug` and `--debug=false` explicitly enable or disable diagnostics.
+
+Email commands validate or send operator email using the configured SMTP relay. `email test --dry-run` previews and validates every embedded or overridden template without sending. `email test` sends the test template to `notify.email.reply_to`; `--to ADDRESS` selects a one-off recipient. A real test send requires a working SMTP relay.
 
 ```sh
 gitmessages email test --dry-run

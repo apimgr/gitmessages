@@ -27,9 +27,10 @@ func seedConnectionEnvironment(configPath string, firstRun bool) error {
 	if err != nil {
 		return fmt.Errorf("read initial configuration: %w", err)
 	}
+	root = normalizeConfigMap(root)
 	merged := make(map[string]any)
 	mergeMaps(merged, root)
-	areaDir := filepath.Join(filepath.Dir(configPath), "yaml.d")
+	areaDir := filepath.Join(filepath.Dir(configPath), "server.d")
 	if entries, readErr := os.ReadDir(areaDir); readErr == nil {
 		for _, entry := range entries {
 			if entry.IsDir() || strings.HasPrefix(entry.Name(), ".") || (filepath.Ext(entry.Name()) != ".yml" && filepath.Ext(entry.Name()) != ".yaml") {
@@ -37,13 +38,13 @@ func seedConnectionEnvironment(configPath string, firstRun bool) error {
 			}
 			values, readErr := readConfigMap(filepath.Join(areaDir, entry.Name()))
 			if readErr == nil {
-				mergeMaps(merged, values)
+				mergeMaps(merged, normalizeConfigMap(values))
 			}
 		}
 	}
 	secretPath := filepath.Join(filepath.Dir(configPath), "secrets.yml")
 	if values, readErr := readConfigMap(secretPath); readErr == nil {
-		mergeMaps(merged, values)
+		mergeMaps(merged, normalizeConfigMap(values))
 	}
 	secrets := make(map[string]any)
 	seed := func(envName string, keyPath []string, classify func(string) (string, error)) (string, bool, error) {
@@ -100,8 +101,9 @@ func seedConnectionEnvironment(configPath string, firstRun bool) error {
 		if secretExisting == nil {
 			secretExisting = make(map[string]any)
 		}
+		secretExisting = normalizeConfigMap(secretExisting)
 		mergeMapsPreferExisting(secretExisting, secrets)
-		encoded, marshalErr := yaml.Marshal(secretExisting)
+		encoded, marshalErr := yaml.Marshal(canonicalConfigMap(secretExisting))
 		if marshalErr != nil {
 			return fmt.Errorf("encode secrets configuration: %w", marshalErr)
 		}
@@ -114,7 +116,7 @@ func seedConnectionEnvironment(configPath string, firstRun bool) error {
 		server = make(map[string]any)
 		configValues["server"] = server
 	}
-	encoded, err := yaml.Marshal(configValues)
+	encoded, err := yaml.Marshal(canonicalConfigMap(configValues))
 	if err != nil {
 		return fmt.Errorf("encode initial configuration: %w", err)
 	}

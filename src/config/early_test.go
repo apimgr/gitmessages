@@ -8,7 +8,7 @@ import (
 
 func TestEarlyServerSettingsUsesOrderedDropIns(t *testing.T) {
 	directory := projectTestDir(t)
-	if err := os.Mkdir(filepath.Join(directory, "yaml.d"), 0o700); err != nil {
+	if err := os.Mkdir(filepath.Join(directory, "server.d"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(directory, "server.yml"), []byte("server:\n  port: \"80\"\n  address: \"127.0.0.1\"\n  daemonize: false\n  token: ignored\n"), 0o600); err != nil {
@@ -18,7 +18,7 @@ func TestEarlyServerSettingsUsesOrderedDropIns(t *testing.T) {
 		"10-port.yml":   "server:\n  port: \"8080,443\"\n",
 		"20-daemon.yml": "server:\n  daemonize: true\n  pidfile: false\n  token: ignored-too\n",
 	} {
-		if err := os.WriteFile(filepath.Join(directory, "yaml.d", name), []byte(content), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(directory, "server.d", name), []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -30,13 +30,13 @@ func TestEarlyServerSettingsUsesOrderedDropIns(t *testing.T) {
 
 func TestEarlyServerSettingsSkipsMalformedFiles(t *testing.T) {
 	directory := projectTestDir(t)
-	if err := os.Mkdir(filepath.Join(directory, "yaml.d"), 0o700); err != nil {
+	if err := os.Mkdir(filepath.Join(directory, "server.d"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(directory, "server.yml"), []byte("server:\n  port: \"80\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(directory, "yaml.d", "10-invalid.yml"), []byte("server: [\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(directory, "server.d", "10-invalid.yml"), []byte("server: [\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	port, address, daemonize, pidfile := EarlyServerSettings(filepath.Join(directory, "server.yml"))
@@ -47,13 +47,13 @@ func TestEarlyServerSettingsSkipsMalformedFiles(t *testing.T) {
 
 func TestEarlyBaseURLUsesOrderedDropIns(t *testing.T) {
 	directory := projectTestDir(t)
-	if err := os.Mkdir(filepath.Join(directory, "yaml.d"), 0o700); err != nil {
+	if err := os.Mkdir(filepath.Join(directory, "server.d"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(directory, "server.yml"), []byte("server:\n  baseurl: /root\n  token: ignored\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(directory, "yaml.d", "20-prefix.yml"), []byte("server:\n  baseurl: /messages\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(directory, "server.d", "20-prefix.yml"), []byte("server:\n  baseurl: /messages\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if got := EarlyBaseURL(filepath.Join(directory, "server.yml")); got != "/messages" {

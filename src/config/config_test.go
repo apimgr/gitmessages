@@ -200,7 +200,7 @@ func TestLoadSecurityFeedAndSchedulerConfiguration(t *testing.T) {
 	if err := os.WriteFile(configPath, []byte("server: {}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	areaDirectory := filepath.Join(directory, "yaml.d")
+	areaDirectory := filepath.Join(directory, "server.d")
 	if err := os.Mkdir(areaDirectory, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -506,7 +506,7 @@ func TestLoad_BrandingPageContent(t *testing.T) {
 	if err := os.WriteFile(configPath, []byte("server: {}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	brandingDirectory := filepath.Join(directory, "yaml.d")
+	brandingDirectory := filepath.Join(directory, "server.d")
 	if err := os.Mkdir(brandingDirectory, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -560,7 +560,7 @@ func TestLoad_CreatesDefaultWhenMissing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(contents), "  daemonize: false\n") || !strings.Contains(string(contents), "  pidfile: true\n") {
+	if !strings.Contains(string(contents), "  daemonize: false\n") || !strings.Contains(string(contents), "  pid: true\n") {
 		t.Fatalf("generated server config omits startup settings:\n%s", contents)
 	}
 }
@@ -632,7 +632,7 @@ func TestSaveSMTPDetectionPersistsRelayToNotificationsArea(t *testing.T) {
 	if got := Get().Server.Notifications.Email.SMTP.Host; got != "mail.example.test" {
 		t.Fatalf("current SMTP host = %q", got)
 	}
-	contents, err := os.ReadFile(filepath.Join(filepath.Dir(path), "yaml.d", "notifications.yml"))
+	contents, err := os.ReadFile(filepath.Join(filepath.Dir(path), "server.d", "notifications.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -935,15 +935,6 @@ func TestLoadMigratesAreaSettings(t *testing.T) {
 	if cfg.Server.Port != "8080" || cfg.Server.Update.Branch != "beta" || cfg.Web.UI.Theme != "light" {
 		t.Fatalf("merged config lost migrated settings: %#v", cfg)
 	}
-	for _, file := range []string{"maintenance.yml", "branding.yml", "web.yml"} {
-		if _, err := os.Stat(filepath.Join(tmp, "yaml.d", file)); err != nil {
-			t.Errorf("expected migrated area file %s: %v", file, err)
-		}
-	}
-	maintenanceArea, err := os.ReadFile(filepath.Join(tmp, "yaml.d", "maintenance.yml"))
-	if err != nil || !strings.Contains(string(maintenanceArea), "import:") || !strings.Contains(string(maintenanceArea), "max_archive_size: 1G") {
-		t.Fatalf("server.import was not moved to maintenance.yml: %s, %v", maintenanceArea, err)
-	}
 	if _, err := os.Stat(path + ".bak"); err != nil {
 		t.Fatalf("migration did not create backup: %v", err)
 	}
@@ -955,8 +946,12 @@ func TestLoadMigratesAreaSettings(t *testing.T) {
 	if err := yaml.Unmarshal(data, &node); err != nil {
 		t.Fatal(err)
 	}
-	if len(node) != 1 || node["web"] != nil {
-		t.Fatalf("server.yml still contains area settings: %#v", node)
+	server, _ := node["server"].(map[string]any)
+	if server["port"] != "8080" || node["web"] == nil || node["update"] == nil || node["import"] == nil {
+		t.Fatalf("server.yml did not retain migrated settings in place: %#v", node)
+	}
+	if _, err := os.Stat(filepath.Join(tmp, "server.d")); !os.IsNotExist(err) {
+		t.Fatalf("server.d was created while migrating server.yml: %v", err)
 	}
 }
 
@@ -974,16 +969,19 @@ func TestLoadMigratesCLIDistributionToMaintenanceArea(t *testing.T) {
 	if cfg.CLI.BinaryDownload.Dir != "/srv/gitmessages/cli" || !cfg.CLI.BinaryDownload.RequireAuth {
 		t.Fatalf("migrated CLI distribution config = %#v", cfg.CLI.BinaryDownload)
 	}
-	area, err := os.ReadFile(filepath.Join(tmp, "yaml.d", "maintenance.yml"))
-	if err != nil || !strings.Contains(string(area), "binary_download:") || !strings.Contains(string(area), "require_auth: true") {
-		t.Fatalf("maintenance area did not receive CLI config: %s, %v", area, err)
-	}
 	server, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(server), "cli:") {
-		t.Fatalf("server.yml retained CLI distribution config: %s", server)
+	var migrated map[string]any
+	if err := yaml.Unmarshal(server, &migrated); err != nil {
+		t.Fatal(err)
+	}
+	if migrated["cli"] == nil {
+		t.Fatalf("server.yml did not retain CLI config under its canonical key: %s", server)
+	}
+	if strings.Contains(string(server), "  cli:") {
+		t.Fatalf("server.yml retained CLI config under server: %s", server)
 	}
 }
 
@@ -1001,7 +999,7 @@ func TestLoadMovesSecretsOutOfAreaFiles(t *testing.T) {
 	if err != nil || !strings.Contains(string(secretData), "xxxxx") {
 		t.Fatalf("secret was not migrated: %s, %v", secretData, err)
 	}
-	for _, file := range []string{path, filepath.Join(tmp, "yaml.d", "app.yml")} {
+	for _, file := range []string{path, filepath.Join(tmp, "server.d", "app.yml")} {
 		data, err := os.ReadFile(file)
 		if err == nil && strings.Contains(string(data), "xxxxx") {
 			t.Errorf("secret remains in non-secret file %s", file)
@@ -1054,7 +1052,7 @@ func TestLoadEncryptsMigratedDNSCredentials(t *testing.T) {
 	if got := loaded.Server.SSL.LetsEncrypt.DNSCredentials["CF_DNS_API_TOKEN"]; got != "private-token" {
 		t.Fatalf("DNS credential after key rotation = %q", got)
 	}
-	for _, source := range []string{path, filepath.Join(tmp, "yaml.d", "app.yml")} {
+	for _, source := range []string{path, filepath.Join(tmp, "server.d", "app.yml")} {
 		data, readErr := os.ReadFile(source)
 		if readErr == nil && strings.Contains(string(data), "private-token") {
 			t.Errorf("plaintext DNS credential remains in %s", source)
@@ -1072,7 +1070,7 @@ func TestSaveUpdateWritesMaintenanceArea(t *testing.T) {
 	if err := SaveUpdate(); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join(tmp, "yaml.d", "maintenance.yml"))
+	data, err := os.ReadFile(filepath.Join(tmp, "server.d", "maintenance.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1181,5 +1179,99 @@ func TestValidationFallsBackForInvalidValues(t *testing.T) {
 			}
 			test.check(t, cfg)
 		})
+	}
+}
+
+func TestMigrateLegacyConfigFileMovesSectionsInPlace(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "server.yml")
+	original := []byte("# keep this comment\nserver:\n  port: 8080\n  pidfile: true\n  database:\n    driver: sqlite\n")
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateLegacyConfigFile(path); err != nil {
+		t.Fatal(err)
+	}
+	backup, err := os.ReadFile(path + ".bak")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(backup) != string(original) {
+		t.Fatal("legacy configuration backup did not preserve the original bytes")
+	}
+	migrated, err := readConfigMap(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, _ := migrated["server"].(map[string]any)
+	database, _ := migrated["db"].(map[string]any)
+	if server["port"] != 8080 || server["pid"] != true {
+		t.Fatalf("server process settings were not preserved and normalized: %#v", server)
+	}
+	if _, exists := server["database"]; exists {
+		t.Fatal("legacy database section remains under server")
+	}
+	if database["driver"] != "sqlite" {
+		t.Fatalf("database section was not moved: %#v", database)
+	}
+}
+
+func TestMigrateLegacyDropInsRenamesDirectory(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "server.yml")
+	legacy := filepath.Join(directory, "yaml.d")
+	if err := os.Mkdir(legacy, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	contents := []byte("server:\n  port: 8080\n")
+	if err := os.WriteFile(filepath.Join(legacy, "10-port.yml"), contents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateLegacyDropIns(path); err != nil {
+		t.Fatal(err)
+	}
+	migrated, err := os.ReadFile(filepath.Join(directory, "server.d", "10-port.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(migrated) != string(contents) {
+		t.Fatal("legacy drop-in contents changed during directory rename")
+	}
+}
+
+func TestMigrateLegacyConfigFilePreservesConflictingSection(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "server.yml")
+	original := []byte("db: invalid\nserver:\n  database:\n    driver: sqlite\n")
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateLegacyConfigFile(path); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "database:") || !strings.Contains(string(data), "driver: sqlite") {
+		t.Fatalf("conflicting legacy section was discarded:\n%s", data)
+	}
+}
+
+func TestMigrateLegacyDropInsRejectsNonDirectoryDestination(t *testing.T) {
+	directory := t.TempDir()
+	configPath := filepath.Join(directory, "server.yml")
+	legacy := filepath.Join(directory, "yaml.d")
+	if err := os.Mkdir(legacy, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "server.d"), []byte("invalid"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateLegacyDropIns(configPath); err == nil {
+		t.Fatal("expected an error for a non-directory server.d path")
+	}
+	if info, err := os.Stat(legacy); err != nil || !info.IsDir() {
+		t.Fatalf("legacy directory was not preserved: info=%v err=%v", info, err)
 	}
 }

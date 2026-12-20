@@ -40,7 +40,7 @@ func TestContactPagesExposeProviderFallbackAndFreshCaptchaErrors(t *testing.T) {
 	t.Cleanup(func() {
 		ConfigureContact(nil)
 		_ = store.Close()
-		if err := os.RemoveAll(filepath.Join(configDir, "yaml.d")); err != nil {
+		if err := os.RemoveAll(filepath.Join(configDir, "server.d")); err != nil {
 			t.Errorf("remove temporary contact config area: %v", err)
 		}
 		if err := os.WriteFile(configPath, []byte("server:\n"), 0o600); err != nil {

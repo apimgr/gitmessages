@@ -10,13 +10,13 @@
 
 ## CRITICAL - ALWAYS DO
 
-- Use canonical `server.*` keys and the specified file-only configuration layout.
+- Use the canonical top-level configuration sections; `server.*` is reserved for process identity and listener settings.
 - Validate values at load time, report invalid values safely, and apply documented defaults.
 - Preserve the precedence and restart/live-reload rules defined in AI.md.
 
 ## Key rules
 
-- Keep secrets in `secrets.yml`; ordinary settings belong in `server.yml` or their documented `yaml.d/` area file.
+- Keep secrets in `secrets.yml`; ordinary settings belong in `server.yml` or their documented `server.d/` drop-in.
 - Mode and debug flag are independent; explicit flags and environment values follow the specified precedence.
 - Config changes must be atomic, validated, and safely reloaded according to the setting's contract.
 - The built-in daily maintenance task runs at 00:00 UTC regardless of the scheduler's configured timezone.

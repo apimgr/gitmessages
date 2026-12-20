@@ -52,7 +52,7 @@ func EnforcePrivatePaths(dirs Directories) error {
 
 func privateDirectories(dirs Directories) []string {
 	return []string{
-		filepath.Join(dirs.Config, "yaml.d"),
+		filepath.Join(dirs.Config, "server.d"),
 		filepath.Join(dirs.Config, "assets"),
 		filepath.Join(dirs.Config, "ssl"),
 		filepath.Join(dirs.Config, "tor"),

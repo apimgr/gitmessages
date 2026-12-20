@@ -1210,8 +1210,14 @@ func Load(path string) (*Config, error) {
 	firstRun := errors.Is(statErr, os.ErrNotExist)
 
 	configPath = path
+	if err := migrateLegacyDropIns(path); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: legacy configuration drop-ins remain active: %v\n", err)
+	}
 	if err := migrateSecretsFromServer(path); err != nil {
 		return nil, fmt.Errorf("failed to migrate server secrets: %w", err)
+	}
+	if err := migrateLegacyConfigFile(path); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: legacy server.yml settings remain active: %v\n", err)
 	}
 
 	if _, err := os.Stat(path); os.IsNotExist(err) {
@@ -1238,10 +1244,118 @@ func Load(path string) (*Config, error) {
 	}
 	warnConnectionEnvironmentMismatch(cfg)
 	validateSEOSettings(cfg)
-	migrateAreaFiles(path)
-
 	current = cfg
 	return cfg, nil
+}
+
+func migrateLegacyConfigFile(path string) error {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var document yaml.Node
+	if err := yaml.Unmarshal(data, &document); err != nil || len(document.Content) == 0 {
+		return err
+	}
+	root := document.Content[0]
+	if root.Kind != yaml.MappingNode {
+		return nil
+	}
+	serverIndex := mappingValueIndex(root, "server")
+	if serverIndex < 0 || root.Content[serverIndex+1].Kind != yaml.MappingNode {
+		return nil
+	}
+	server := root.Content[serverIndex+1]
+	sectionNames := map[string]string{
+		"database": "db", "cache": "cache", "ssl": "ssl", "logs": "log", "logging": "log", "metrics": "metrics", "web": "web", "cli": "cli",
+		"maintenance": "maintenance", "tor": "tor", "i2p": "i2p", "contact": "contact", "notifications": "notify",
+		"i18n": "i18n", "security": "security", "geoip": "geoip", "scheduler": "scheduler", "backup": "backup",
+		"restore": "restore", "import": "import", "compliance": "compliance", "tokens": "token", "pages": "page",
+		"privacy": "privacy", "tracking": "tracking", "branding": "branding", "seo": "seo", "healthz": "healthz",
+		"url_detection": "url_detection", "debug": "debug", "update": "update", "trusted_proxies": "proxy",
+		"rate_limit": "limit",
+	}
+	changed := false
+	for index := 0; index+1 < len(server.Content); index += 2 {
+		key := server.Content[index].Value
+		publicName, move := sectionNames[key]
+		if key == "pidfile" {
+			server.Content[index].Value = "pid"
+			changed = true
+			continue
+		}
+		if !move {
+			continue
+		}
+		if mappingValueIndex(root, publicName) >= 0 {
+			destinationIndex := mappingValueIndex(root, publicName)
+			if !mergeYAMLNodes(root.Content[destinationIndex+1], server.Content[index+1]) {
+				fmt.Fprintf(os.Stderr, "warning: cannot migrate server.%s because %s has a conflicting YAML type\n", key, publicName)
+				continue
+			}
+			server.Content = append(server.Content[:index], server.Content[index+2:]...)
+			index -= 2
+			changed = true
+			continue
+		}
+		server.Content[index].Value = publicName
+		root.Content = append(root.Content, server.Content[index], server.Content[index+1])
+		server.Content = append(server.Content[:index], server.Content[index+2:]...)
+		index -= 2
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	if len(server.Content) == 0 {
+		root.Content = append(root.Content[:serverIndex], root.Content[serverIndex+2:]...)
+	}
+	if err := writePrivateAtomic(path+".bak", data); err != nil {
+		return fmt.Errorf("back up %s: %w", filepath.Base(path), err)
+	}
+	updated, err := yaml.Marshal(&document)
+	if err != nil {
+		return err
+	}
+	if err := writePrivateAtomic(path, updated); err != nil {
+		return fmt.Errorf("rewrite %s: %w", filepath.Base(path), err)
+	}
+	return nil
+}
+
+func mergeYAMLNodes(preferred, fallback *yaml.Node) bool {
+	if preferred == nil || fallback == nil || preferred.Kind != yaml.MappingNode || fallback.Kind != yaml.MappingNode {
+		return false
+	}
+	for index := 0; index+1 < len(fallback.Content); index += 2 {
+		key := fallback.Content[index].Value
+		preferredIndex := mappingValueIndex(preferred, key)
+		if preferredIndex < 0 {
+			preferred.Content = append(preferred.Content, fallback.Content[index], fallback.Content[index+1])
+			continue
+		}
+		if preferred.Content[preferredIndex+1].Kind == yaml.MappingNode && fallback.Content[index+1].Kind == yaml.MappingNode {
+			if !mergeYAMLNodes(preferred.Content[preferredIndex+1], fallback.Content[index+1]) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func mappingValueIndex(mapping *yaml.Node, key string) int {
+	if mapping == nil || mapping.Kind != yaml.MappingNode {
+		return -1
+	}
+	for index := 0; index+1 < len(mapping.Content); index += 2 {
+		if mapping.Content[index].Value == key {
+			return index
+		}
+	}
+	return -1
 }
 
 func validateSEOSettings(configuration *Config) {
@@ -1328,12 +1442,19 @@ func loadMergedConfig(path string) (*Config, error) {
 			fmt.Fprintf(os.Stderr, "warning: ignoring invalid config file %s: %v\n", path, err)
 		}
 	} else {
-		mergeMaps(merged, base)
+		mergeMaps(merged, normalizeConfigMap(base))
 		if err := os.Chmod(path, 0o600); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: could not secure config file %s: %v\n", path, err)
 		}
 	}
-	directory := filepath.Join(filepath.Dir(path), "yaml.d")
+	directory := filepath.Join(filepath.Dir(path), "server.d")
+	if info, err := os.Stat(directory); errors.Is(err, os.ErrNotExist) || err == nil && !info.IsDir() {
+		legacyDirectory := filepath.Join(filepath.Dir(path), "yaml.d")
+		if info, legacyErr := os.Stat(legacyDirectory); legacyErr == nil && info.IsDir() {
+			directory = legacyDirectory
+			fmt.Fprintln(os.Stderr, "warning: reading legacy yaml.d/ as server.d/ because the configuration directory is read-only")
+		}
+	}
 	if info, err := os.Stat(directory); err == nil && info.IsDir() {
 		if chmodErr := os.Chmod(directory, 0o700); chmodErr != nil {
 			fmt.Fprintf(os.Stderr, "warning: could not secure config drop-in directory %s: %v\n", directory, chmodErr)
@@ -1355,7 +1476,7 @@ func loadMergedConfig(path string) (*Config, error) {
 				root, _ := filepath.Abs(directory)
 				relative, relErr := filepath.Rel(root, resolved)
 				if relErr != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-					fmt.Fprintf(os.Stderr, "warning: ignoring config drop-in outside yaml.d: %s\n", entry.Name())
+					fmt.Fprintf(os.Stderr, "warning: ignoring config drop-in outside server.d: %s\n", entry.Name())
 					continue
 				}
 				info, statErr := os.Stat(resolved)
@@ -1371,7 +1492,7 @@ func loadMergedConfig(path string) (*Config, error) {
 					fmt.Fprintf(os.Stderr, "warning: ignoring invalid config drop-in %s: %v\n", entry.Name(), readErr)
 					continue
 				}
-				mergeMaps(merged, area)
+				mergeMaps(merged, normalizeConfigMap(area))
 			}
 		}
 	}
@@ -1380,7 +1501,7 @@ func loadMergedConfig(path string) (*Config, error) {
 		if chmodErr := os.Chmod(secrets, 0o600); chmodErr != nil {
 			fmt.Fprintf(os.Stderr, "warning: could not secure secrets file: %v\n", chmodErr)
 		}
-		mergeMaps(merged, secretMap)
+		mergeMaps(merged, normalizeConfigMap(secretMap))
 	} else if !errors.Is(err, os.ErrNotExist) {
 		fmt.Fprintf(os.Stderr, "warning: ignoring invalid secrets file: %v\n", err)
 	}
@@ -1403,6 +1524,147 @@ func loadMergedConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("decrypt DNS credentials: %w", err)
 	}
 	return cfg, nil
+}
+
+// normalizeConfigMap maps the public configuration schema to the existing runtime model.
+func normalizeConfigMap(values map[string]any) map[string]any {
+	if values == nil {
+		return nil
+	}
+	root := cloneConfigMap(values)
+	server := nestedMap(root, "server")
+	sections := map[string]string{
+		"db": "database", "cache": "cache", "ssl": "ssl", "log": "logs", "metrics": "metrics",
+		"maintenance": "maintenance", "tor": "tor", "i2p": "i2p", "contact": "contact", "notify": "notifications",
+		"i18n": "i18n", "security": "security", "geoip": "geoip", "scheduler": "scheduler", "backup": "backup",
+		"restore": "restore", "import": "import", "compliance": "compliance", "token": "tokens", "page": "pages",
+		"privacy": "privacy", "tracking": "tracking", "branding": "branding", "seo": "seo", "healthz": "healthz",
+		"url_detection": "url_detection", "debug": "debug", "update": "update", "proxy": "trusted_proxies",
+		"limit": "rate_limit", "cli": "cli",
+	}
+	for publicName, runtimeName := range sections {
+		value, exists := root[publicName]
+		if !exists {
+			continue
+		}
+		incoming, ok := value.(map[string]any)
+		if !ok {
+			continue
+		}
+		current, _ := server[runtimeName].(map[string]any)
+		if current == nil {
+			current = make(map[string]any)
+		}
+		mergeMaps(current, incoming)
+		server[runtimeName] = current
+		delete(root, publicName)
+	}
+	web, _ := root["web"].(map[string]any)
+	if web != nil {
+		for publicName, runtimeName := range map[string]string{"cors": "cors", "csrf": "csrf"} {
+			if value, exists := web[publicName]; exists {
+				server[runtimeName] = value
+				delete(web, publicName)
+			}
+		}
+		if len(web) == 0 {
+			delete(root, "web")
+		} else {
+			root["web"] = web
+		}
+	}
+	if len(server) > 0 {
+		if value, exists := server["pid"]; exists {
+			if _, hasLegacyValue := server["pidfile"]; !hasLegacyValue {
+				server["pidfile"] = value
+			}
+			delete(server, "pid")
+		}
+		root["server"] = server
+	} else {
+		delete(root, "server")
+	}
+	return root
+}
+
+// canonicalConfigMap maps the runtime model back to the public configuration schema.
+func canonicalConfigMap(values map[string]any) map[string]any {
+	if values == nil {
+		return nil
+	}
+	root := cloneConfigMap(values)
+	server, _ := root["server"].(map[string]any)
+	if server == nil {
+		return root
+	}
+	sections := map[string]string{
+		"database": "db", "cache": "cache", "ssl": "ssl", "logs": "log", "metrics": "metrics",
+		"maintenance": "maintenance", "tor": "tor", "i2p": "i2p", "contact": "contact", "notifications": "notify",
+		"i18n": "i18n", "security": "security", "geoip": "geoip", "scheduler": "scheduler", "backup": "backup",
+		"restore": "restore", "import": "import", "compliance": "compliance", "tokens": "token", "pages": "page",
+		"privacy": "privacy", "tracking": "tracking", "branding": "branding", "seo": "seo", "healthz": "healthz",
+		"url_detection": "url_detection", "debug": "debug", "update": "update", "trusted_proxies": "proxy",
+		"rate_limit": "limit", "cors": "web.cors", "csrf": "web.csrf",
+	}
+	for runtimeName, publicName := range sections {
+		value, exists := server[runtimeName]
+		if !exists {
+			continue
+		}
+		if strings.HasPrefix(publicName, "web.") {
+			web := nestedMap(root, "web")
+			web[strings.TrimPrefix(publicName, "web.")] = value
+		} else {
+			root[publicName] = value
+		}
+		delete(server, runtimeName)
+	}
+	if value, exists := server["pidfile"]; exists {
+		server["pid"] = value
+		delete(server, "pidfile")
+	}
+	if len(server) == 0 {
+		delete(root, "server")
+	} else {
+		root["server"] = server
+	}
+	return root
+}
+
+func cloneConfigMap(values map[string]any) map[string]any {
+	copy := make(map[string]any, len(values))
+	for key, value := range values {
+		if nested, ok := value.(map[string]any); ok {
+			copy[key] = cloneConfigMap(nested)
+		} else {
+			copy[key] = value
+		}
+	}
+	return copy
+}
+
+func migrateLegacyDropIns(configPath string) error {
+	legacyDirectory := filepath.Join(filepath.Dir(configPath), "yaml.d")
+	newDirectory := filepath.Join(filepath.Dir(configPath), "server.d")
+	if _, err := os.Stat(legacyDirectory); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if info, err := os.Stat(newDirectory); err == nil {
+		if !info.IsDir() {
+			return fmt.Errorf("configuration drop-in path %s is not a directory", newDirectory)
+		}
+		fmt.Fprintln(os.Stderr, "warning: both server.d/ and legacy yaml.d/ exist; ignoring yaml.d/")
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.Rename(legacyDirectory, newDirectory); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: using legacy yaml.d/ as server.d/: %v\n", err)
+		return nil
+	}
+	return nil
 }
 
 func migrateLegacyConfig(root map[string]any) {
@@ -1582,6 +1844,7 @@ func SaveEncryptionKey(value string) error {
 	if secrets == nil {
 		secrets = make(map[string]any)
 	}
+	secrets = normalizeConfigMap(secrets)
 	oldKey, err := decodeConfigEncryptionKey(current.Server.Security.EncryptionKey)
 	if err != nil {
 		return fmt.Errorf("decode current encryption key: %w", err)
@@ -1596,7 +1859,7 @@ func SaveEncryptionKey(value string) error {
 	version := current.Server.Security.EncryptionKeyVersion + 1
 	putConfigPath(secrets, []string{"server", "security", "encryption_key"}, value)
 	putConfigPath(secrets, []string{"server", "security", "encryption_key_version"}, version)
-	encoded, err := yaml.Marshal(secrets)
+	encoded, err := yaml.Marshal(canonicalConfigMap(secrets))
 	if err != nil {
 		return fmt.Errorf("encode secrets configuration: %w", err)
 	}
@@ -1696,15 +1959,15 @@ func saveConfig(cfg *Config, path string) error {
 // generateConfigYAML generates YAML content with comments
 func generateConfigYAML(cfg *Config) string {
 	server := map[string]any{"port": cfg.Server.Port, "address": cfg.Server.Address, "fqdn": cfg.Server.FQDN, "mode": cfg.Server.Mode, "daemonize": cfg.Server.Daemonize, "pidfile": cfg.Server.PIDFile, "ssl": cfg.Server.SSL, "database": cfg.Server.Database, "cache": cfg.Server.Cache, "baseurl": cfg.Server.BaseURL, "trusted_proxies": cfg.Server.TrustedProxies, "rate_limit": cfg.Server.RateLimit, "url_detection": cfg.Server.URLDetection}
-	data, err := yaml.Marshal(map[string]any{"server": server})
+	data, err := yaml.Marshal(canonicalConfigMap(map[string]any{"server": server}))
 	if err != nil {
 		return "# Git Messages Server Configuration\n"
 	}
-	return "# Settings of this node only (listen, identity, database, cache, ssl). Everything else lives in yaml.d/: branding.yml, web.yml, pages.yml, contact.yml, privacy.yml, security.yml, logs.yml, metrics.yml, notifications.yml, tor.yml, i2p.yml, maintenance.yml, app.yml. Credentials live in secrets.yml.\n" + string(data)
+	return "# Base configuration. Files in server.d/ override it, credentials are in secrets.yml; see docs/configuration.md.\n" + string(data)
 }
 
 func saveArea(configFile, name string, values map[string]any) error {
-	areaDirectory := filepath.Join(filepath.Dir(configFile), "yaml.d")
+	areaDirectory := filepath.Join(filepath.Dir(configFile), "server.d")
 	if err := os.MkdirAll(areaDirectory, 0o700); err != nil {
 		return fmt.Errorf("create configuration area directory: %w", err)
 	}
@@ -1716,8 +1979,9 @@ func saveArea(configFile, name string, values map[string]any) error {
 	if existing == nil {
 		existing = make(map[string]any)
 	}
-	mergeMaps(existing, values)
-	data, err := yaml.Marshal(existing)
+	merged := normalizeConfigMap(existing)
+	mergeMaps(merged, normalizeConfigMap(values))
+	data, err := yaml.Marshal(canonicalConfigMap(merged))
 	if err != nil {
 		return fmt.Errorf("encode configuration area %s: %w", name, err)
 	}
@@ -1760,6 +2024,7 @@ func ensureGeneratedSecrets(path string) error {
 	if secrets == nil {
 		secrets = make(map[string]any)
 	}
+	secrets = normalizeConfigMap(secrets)
 	changed := false
 	var generated []string
 	contactSettings, err := readWebhookSettings(configPath)
@@ -1825,7 +2090,7 @@ func ensureGeneratedSecrets(path string) error {
 	if !changed {
 		return nil
 	}
-	encoded, err := yaml.Marshal(secrets)
+	encoded, err := yaml.Marshal(canonicalConfigMap(secrets))
 	if err != nil {
 		return fmt.Errorf("encode secrets file: %w", err)
 	}
@@ -1840,12 +2105,12 @@ func ensureGeneratedSecrets(path string) error {
 
 func readWebhookSettings(path string) (map[string]map[string]string, error) {
 	root := make(map[string]any)
-	for _, candidate := range []string{path, filepath.Join(filepath.Dir(path), "yaml.d", "contact.yml")} {
+	for _, candidate := range []string{path, filepath.Join(filepath.Dir(path), "server.d", "contact.yml")} {
 		values, err := readConfigMap(candidate)
 		if err != nil {
 			continue
 		}
-		mergeMaps(root, values)
+		mergeMaps(root, normalizeConfigMap(values))
 	}
 	server := nestedMap(root, "server")
 	contact := nestedMap(server, "contact")
@@ -1874,11 +2139,12 @@ func encryptDNSCredentials(path string) error {
 	if err != nil {
 		return fmt.Errorf("read secrets file: %w", err)
 	}
+	secrets = normalizeConfigMap(secrets)
 	changed, err := encryptDNSCredentialMap(secrets)
 	if err != nil || !changed {
 		return err
 	}
-	encoded, err := yaml.Marshal(secrets)
+	encoded, err := yaml.Marshal(canonicalConfigMap(secrets))
 	if err != nil {
 		return fmt.Errorf("encode secrets file: %w", err)
 	}
@@ -2059,8 +2325,9 @@ func migrateSecretsFromServer(configPath string) error {
 	if err != nil || original == nil {
 		return nil
 	}
+	original = normalizeConfigMap(original)
 	sources = append(sources, sourceFile{path: configPath, values: original, header: true})
-	areaDir := filepath.Join(filepath.Dir(configPath), "yaml.d")
+	areaDir := filepath.Join(filepath.Dir(configPath), "server.d")
 	if entries, readErr := os.ReadDir(areaDir); readErr == nil {
 		sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 		for _, entry := range entries {
@@ -2075,7 +2342,7 @@ func migrateSecretsFromServer(configPath string) error {
 			}
 			values, readErr := readConfigMap(path)
 			if readErr == nil && values != nil {
-				sources = append(sources, sourceFile{path: path, values: values})
+				sources = append(sources, sourceFile{path: path, values: normalizeConfigMap(values)})
 			}
 		}
 	}
@@ -2127,11 +2394,12 @@ func migrateSecretsFromServer(configPath string) error {
 	if existing == nil {
 		existing = make(map[string]any)
 	}
+	existing = normalizeConfigMap(existing)
 	mergeMapsPreferExisting(existing, secrets)
 	if _, err := encryptDNSCredentialMap(existing); err != nil {
 		return fmt.Errorf("encrypt migrated DNS credentials: %w", err)
 	}
-	encodedSecrets, err := yaml.Marshal(existing)
+	encodedSecrets, err := yaml.Marshal(canonicalConfigMap(existing))
 	if err != nil {
 		return err
 	}
@@ -2152,7 +2420,7 @@ func migrateSecretsFromServer(configPath string) error {
 		if !source.changed {
 			continue
 		}
-		encodedConfig, err := yaml.Marshal(source.values)
+		encodedConfig, err := yaml.Marshal(canonicalConfigMap(source.values))
 		if err != nil {
 			return err
 		}
@@ -2166,187 +2434,6 @@ func migrateSecretsFromServer(configPath string) error {
 		}
 	}
 	return nil
-}
-
-func migrateAreaFiles(configFile string) {
-	original, err := readConfigMap(configFile)
-	if err != nil {
-		return
-	}
-	migrateLegacyConfig(original)
-	server, _ := original["server"].(map[string]any)
-	if server == nil {
-		server = make(map[string]any)
-	}
-	areas := make(map[string]map[string]any)
-	put := func(file, section, key string, value any) {
-		if areas[file] == nil {
-			areas[file] = make(map[string]any)
-		}
-		sectionMap, _ := areas[file][section].(map[string]any)
-		if sectionMap == nil {
-			sectionMap = make(map[string]any)
-			areas[file][section] = sectionMap
-		}
-		sectionMap[key] = value
-	}
-	areaForServer := map[string]string{
-		"update": "maintenance.yml", "backup": "maintenance.yml", "restore": "maintenance.yml", "import": "maintenance.yml", "scheduler": "maintenance.yml",
-		"metrics": "metrics.yml", "tor": "tor.yml", "i2p": "i2p.yml", "logs": "logs.yml", "notifications": "notifications.yml",
-		"privacy": "privacy.yml", "compliance": "privacy.yml", "tracking": "privacy.yml", "security": "security.yml", "rate_limit": "security.yml", "geoip": "security.yml", "limits": "security.yml", "tokens": "security.yml",
-		"pages": "pages.yml", "contact": "contact.yml", "cors": "web.yml", "csrf": "web.yml", "compression": "web.yml", "healthz": "web.yml", "i18n": "web.yml", "url_detection": "web.yml",
-	}
-	if cli, ok := original["cli"]; ok {
-		if areas["maintenance.yml"] == nil {
-			areas["maintenance.yml"] = make(map[string]any)
-		}
-		areas["maintenance.yml"]["cli"] = cli
-		delete(original, "cli")
-	}
-	nodeKeys := map[string]bool{"port": true, "address": true, "fqdn": true, "mode": true, "api_version": true, "baseurl": true, "pidfile": true, "daemonize": true, "debug": true, "database": true, "cache": true, "ssl": true, "trusted_proxies": true, "cluster": true}
-	for key, value := range server {
-		if nodeKeys[key] {
-			continue
-		}
-		file := areaForServer[key]
-		if file == "" {
-			file = "app.yml"
-		}
-		put(file, "server", key, value)
-		delete(server, key)
-	}
-	web, _ := original["web"].(map[string]any)
-	if web == nil {
-		web = make(map[string]any)
-	}
-	if ui, ok := web["ui"]; ok {
-		if areas["branding.yml"] == nil {
-			areas["branding.yml"] = make(map[string]any)
-		}
-		areas["branding.yml"]["web"] = map[string]any{"ui": ui}
-		delete(web, "ui")
-	}
-	if len(web) > 0 {
-		if areas["web.yml"] == nil {
-			areas["web.yml"] = make(map[string]any)
-		}
-		areas["web.yml"]["web"] = web
-		delete(original, "web")
-	}
-	for key, value := range original {
-		if key == "server" || key == "web" {
-			continue
-		}
-		area := "app.yml"
-		if key == "data" {
-			area = "security.yml"
-		}
-		if areas[area] == nil {
-			areas[area] = make(map[string]any)
-		}
-		areas[area][key] = value
-		delete(original, key)
-	}
-	secrets := make(map[string]any)
-	secretPaths := [][]string{
-		{"server", "token"},
-		{"server", "security", "encryption_key"},
-		{"server", "security", "encryption_key_version"},
-		{"server", "notifications", "email", "smtp", "password"},
-		{"server", "cache", "password"},
-		{"server", "database", "token"},
-		{"server", "pages", "contact", "captcha_secret_key"},
-		{"server", "ssl", "letsencrypt", "dns_credentials"},
-		{"server", "backup", "encryption_password"},
-		{"server", "metrics", "auth", "tokens"},
-		{"server", "contact", "admin", "webhooks"},
-		{"server", "contact", "security", "webhooks"},
-		{"server", "contact", "abuse", "webhooks"},
-		{"server", "contact", "general", "webhooks"},
-		{"server", "auth", "ldap", "providers"},
-		{"server", "auth", "oidc", "providers"},
-		{"data", "cve", "api_key"},
-	}
-	areaNames := make([]string, 0, len(areas))
-	for name := range areas {
-		areaNames = append(areaNames, name)
-	}
-	sort.Strings(areaNames)
-	for _, path := range secretPaths {
-		if value, ok := takeConfigPath(original, path); ok {
-			putConfigPath(secrets, path, value)
-		}
-		for _, name := range areaNames {
-			values := areas[name]
-			if value, ok := takeConfigPath(values, path); ok {
-				putConfigPath(secrets, path, value)
-			}
-		}
-	}
-	for _, path := range connectionURLSecretPaths {
-		if value, ok := getConfigPath(original, path); ok && connectionURLHasCredentials(fmt.Sprint(value)) {
-			if value, ok := takeConfigPath(original, path); ok {
-				putConfigPath(secrets, path, value)
-			}
-		}
-		for _, name := range areaNames {
-			values := areas[name]
-			if value, ok := getConfigPath(values, path); ok && connectionURLHasCredentials(fmt.Sprint(value)) {
-				if value, ok := takeConfigPath(values, path); ok {
-					putConfigPath(secrets, path, value)
-				}
-			}
-		}
-	}
-	if len(areas) == 0 {
-		return
-	}
-	if data, err := os.ReadFile(configFile); err == nil {
-		backupPath := configFile + ".bak"
-		_ = writePrivateAtomic(backupPath, data)
-	}
-	areaDirectory := filepath.Join(filepath.Dir(configFile), "yaml.d")
-	if err := os.MkdirAll(areaDirectory, 0o700); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: configuration migration skipped: %v\n", err)
-		return
-	}
-	if err := os.Chmod(areaDirectory, 0o700); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: configuration migration skipped: %v\n", err)
-		return
-	}
-	if len(secrets) > 0 {
-		secretPath := filepath.Join(filepath.Dir(configFile), "secrets.yml")
-		existing, err := readConfigMap(secretPath)
-		if err == nil {
-			mergeMapsPreferExisting(existing, secrets)
-			secrets = existing
-		} else if !errors.Is(err, os.ErrNotExist) {
-			fmt.Fprintf(os.Stderr, "warning: configuration migration skipped secrets.yml: %v\n", err)
-			return
-		}
-		data, err := yaml.Marshal(secrets)
-		if err != nil || writePrivateAtomic(secretPath, data) != nil {
-			fmt.Fprintln(os.Stderr, "warning: configuration migration skipped secrets.yml")
-			return
-		}
-	}
-	for name, values := range areas {
-		path := filepath.Join(areaDirectory, name)
-		existing, err := readConfigMap(path)
-		if err == nil {
-			mergeMapsPreferExisting(existing, values)
-			values = existing
-		}
-		data, err := yaml.Marshal(values)
-		if err != nil || writePrivateAtomic(path, data) != nil {
-			fmt.Fprintf(os.Stderr, "warning: configuration migration skipped for %s\n", name)
-			return
-		}
-	}
-	original["server"] = server
-	if err := writePrivateAtomic(configFile, []byte(generateNodeFromMap(original))); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: configuration migration left original server.yml in place: %v\n", err)
-	}
 }
 
 func takeConfigPath(root map[string]any, path []string) (any, bool) {
@@ -2413,19 +2500,7 @@ func mergeMapsPreferExisting(existing, incoming map[string]any) {
 	}
 }
 
-func generateNodeFromMap(values map[string]any) string {
-	server, _ := values["server"].(map[string]any)
-	if server == nil {
-		server = make(map[string]any)
-	}
-	data, err := yaml.Marshal(map[string]any{"server": server})
-	if err != nil {
-		return generateConfigYAML(DefaultConfig())
-	}
-	return configHeader + string(data)
-}
-
-const configHeader = "# Settings of this node only (listen, identity, database, cache, ssl). Everything else lives in yaml.d/: branding.yml, web.yml, pages.yml, contact.yml, privacy.yml, security.yml, logs.yml, metrics.yml, notifications.yml, tor.yml, i2p.yml, maintenance.yml, app.yml. Credentials live in secrets.yml.\n"
+const configHeader = "# Base configuration. Files in server.d/ override it, credentials are in secrets.yml; see docs/configuration.md.\n"
 
 func rateLimitDefaultBucket(settings RateLimitConfig, name string) *RateLimitBucketConfig {
 	switch name {

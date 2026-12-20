@@ -24,7 +24,7 @@ The security report form requires a rotating `security_id` from `/server/securit
 
 ## Configuration
 
-Configure report recipients under `server.contact` and outbound delivery under `server.notifications.email.smtp`. The startup SMTP check disables email when the configured relay is unavailable; with an empty SMTP host, the server probes local candidates and saves the first working relay. SMTP credentials are sent only after a TLS connection is established. The public contact page can be disabled with `server.pages.contact.enabled`; when disabled, its API is also unavailable. Select `simple`, `recaptcha`, or `hcaptcha` under `server.pages.contact.captcha`; provider keys are required for external CAPTCHA providers and the secret is kept in `secrets.yml`.
+Configure report recipients under `contact` and outbound delivery under `notify.email.smtp`. The startup SMTP check disables email when the configured relay is unavailable; with an empty SMTP host, the server probes local candidates and saves the first working relay. SMTP credentials are sent only after a TLS connection is established. The public contact page can be disabled with `page.contact.enabled`; when disabled, its API is also unavailable. Select `simple`, `recaptcha`, or `hcaptcha` under `page.contact.captcha`; provider keys are required for external CAPTCHA providers and the secret is kept in `secrets.yml`.
 
 Operators should set the server encryption key in the secrets configuration and protect the configuration directory. Keep the OpenPGP private key outside the web root; only the public key belongs at `security/pgp.pub.asc`.
 

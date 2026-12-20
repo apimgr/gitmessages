@@ -123,7 +123,7 @@ func createApplicationBackupAt(ctx context.Context, store *database.Store, confi
 	}
 	inputs = append(inputs, infoInputs...)
 	for _, item := range []struct{ path, prefix string }{
-		{filepath.Join(configDir, "yaml.d"), "yaml.d"},
+		{filepath.Join(configDir, "server.d"), "server.d"},
 		{filepath.Join(configDir, "secrets.yml"), ""},
 		{filepath.Join(configDir, "assets"), "assets"},
 		{filepath.Join(configDir, "template"), "template"},

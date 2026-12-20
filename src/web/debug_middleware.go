@@ -108,7 +108,7 @@ func accessLogMiddleware(next http.Handler) http.Handler {
 			return
 		}
 		attributes := []any{"status", response.status, "duration_ms", time.Since(started).Milliseconds()}
-		if mode.IsDevelopment() || mode.Get() == mode.Debug {
+		if mode.IsAppModeDev() {
 			attributes = append([]any{"method", r.Method, "path", r.URL.Path}, attributes...)
 		}
 		if isHealthEndpoint(r.URL.Path) && response.status >= http.StatusMultipleChoices {

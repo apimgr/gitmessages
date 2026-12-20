@@ -15,42 +15,42 @@ import (
 )
 
 func TestAccessLogMiddlewareUsesModeAppropriateFields(t *testing.T) {
-	previousMode := mode.Get()
+	previousMode := mode.GetCurrentAppMode()
 	previousDebug := mode.IsDebugEnabled()
 	previousLogger := slog.Default()
 	t.Cleanup(func() {
-		mode.Set(previousMode)
+		mode.SetAppMode(previousMode.String())
 		mode.SetDebugEnabled(previousDebug)
 		slog.SetDefault(previousLogger)
 	})
 	mode.SetDebugEnabled(false)
 	for _, test := range []struct {
 		name string
-		mode mode.Mode
+		mode mode.AppMode
 		path string
 		want []string
 		omit []string
 	}{{
 		name: "development",
-		mode: mode.Development,
+		mode: mode.AppModeDevelopment,
 		path: "/api/v1/types",
 		want: []string{"method=GET", "path=/api/v1/types", "status=204", "duration_ms="},
 		omit: []string{"authorization", "request_body"},
 	}, {
 		name: "debug mode with diagnostics disabled",
-		mode: mode.Debug,
+		mode: mode.AppModeDebug,
 		path: "/api/v1/types",
 		want: []string{"method=GET", "path=/api/v1/types", "status=204", "duration_ms="},
 		omit: []string{"authorization", "request_body"},
 	}, {
 		name: "production",
-		mode: mode.Production,
+		mode: mode.AppModeProduction,
 		path: "/api/v1/types",
 		want: []string{"status=204", "duration_ms="},
 		omit: []string{"method=", "path=", "authorization", "request_body"},
 	}} {
 		t.Run(test.name, func(t *testing.T) {
-			mode.Set(test.mode)
+			mode.SetAppMode(test.mode.String())
 			var output bytes.Buffer
 			slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
 			request := httptest.NewRequest(http.MethodGet, test.path, nil)
@@ -74,44 +74,44 @@ func TestAccessLogMiddlewareUsesModeAppropriateFields(t *testing.T) {
 }
 
 func TestSuccessfulHealthRequestsStayOutOfRequestLogsInEveryMode(t *testing.T) {
-	previousMode := mode.Get()
+	previousMode := mode.GetCurrentAppMode()
 	previousDebug := mode.IsDebugEnabled()
 	previousLogger := slog.Default()
 	t.Cleanup(func() {
-		mode.Set(previousMode)
+		mode.SetAppMode(previousMode.String())
 		mode.SetDebugEnabled(previousDebug)
 		slog.SetDefault(previousLogger)
 	})
 	for _, test := range []struct {
 		name  string
-		mode  mode.Mode
+		mode  mode.AppMode
 		debug bool
 		path  string
 	}{{
 		name: "production",
-		mode: mode.Production,
+		mode: mode.AppModeProduction,
 		path: "/server/healthz",
 	}, {
 		name: "development",
-		mode: mode.Development,
+		mode: mode.AppModeDevelopment,
 		path: "/api/v1/server/healthz",
 	}, {
 		name: "plain text API representation",
-		mode: mode.Production,
+		mode: mode.AppModeProduction,
 		path: "/api/healthz.txt",
 	}, {
 		name:  "debug mode",
-		mode:  mode.Debug,
+		mode:  mode.AppModeDebug,
 		debug: true,
 		path:  "/api/healthz",
 	}, {
 		name:  "production with debug enabled",
-		mode:  mode.Production,
+		mode:  mode.AppModeProduction,
 		debug: true,
 		path:  "/healthz",
 	}} {
 		t.Run(test.name, func(t *testing.T) {
-			mode.Set(test.mode)
+			mode.SetAppMode(test.mode.String())
 			mode.SetDebugEnabled(test.debug)
 			var output bytes.Buffer
 			slog.SetDefault(slog.New(slog.NewTextHandler(&output, &slog.HandlerOptions{Level: slog.LevelDebug})))
@@ -132,11 +132,11 @@ func TestSuccessfulHealthRequestsStayOutOfRequestLogsInEveryMode(t *testing.T) {
 }
 
 func TestFailedHealthRequestsAreLoggedAsErrors(t *testing.T) {
-	previousMode := mode.Get()
+	previousMode := mode.GetCurrentAppMode()
 	previousDebug := mode.IsDebugEnabled()
 	previousLogger := slog.Default()
 	t.Cleanup(func() {
-		mode.Set(previousMode)
+		mode.SetAppMode(previousMode.String())
 		mode.SetDebugEnabled(previousDebug)
 		slog.SetDefault(previousLogger)
 	})
@@ -145,7 +145,7 @@ func TestFailedHealthRequestsAreLoggedAsErrors(t *testing.T) {
 		debug bool
 	}{{name: "production"}, {name: "debug", debug: true}} {
 		t.Run(test.name, func(t *testing.T) {
-			mode.Set(mode.Production)
+			mode.SetAppMode(mode.AppModeProduction.String())
 			mode.SetDebugEnabled(test.debug)
 			var output bytes.Buffer
 			slog.SetDefault(slog.New(slog.NewTextHandler(&output, &slog.HandlerOptions{Level: slog.LevelDebug})))

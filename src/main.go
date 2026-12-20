@@ -174,7 +174,7 @@ func configuredTLSHosts(configuration *config.Config) []string {
 		if fqdn == "" {
 			continue
 		}
-		valid := web.IsValidEnvironmentHost(fqdn, mode.Get() == mode.Development, paths.ProjectName)
+		valid := web.IsValidEnvironmentHost(fqdn, mode.IsAppModeDev(), paths.ProjectName)
 		if configuration.Server.SSL.LetsEncrypt.Enabled {
 			valid = web.IsValidSSLHost(fqdn)
 		}
@@ -200,7 +200,7 @@ func warnInvalidHost(source, value string) {
 }
 
 func warnInvalidHostEnvironment() {
-	devMode := mode.Get() == mode.Development
+	devMode := mode.IsAppModeDev()
 	for _, value := range strings.Split(os.Getenv("DOMAIN"), ",") {
 		value = strings.TrimSpace(value)
 		if value != "" && !web.IsValidEnvironmentHost(value, devMode, paths.ProjectName) {
@@ -454,14 +454,6 @@ func main() {
 		return
 	}
 	configPath := filepath.Join(configDir, "server.yml")
-	if *modeFlag != "" {
-		if err := paths.EnsureDirectories(dirs); err != nil {
-			fmt.Fprintf(os.Stderr, "prepare command directories: %v\n", err)
-			os.Exit(1)
-		}
-		setApplicationMode(*modeFlag, configPath)
-		return
-	}
 	if updateCmd != "" || *maintenanceCmd != "" {
 		if err := paths.EnsureDirectories(dirs); err != nil {
 			fmt.Fprintf(os.Stderr, "prepare command directories: %v\n", err)
@@ -649,7 +641,7 @@ func main() {
 	if flagWasProvided("debug") {
 		debugOverride = debugFlag
 	}
-	mode.InitializeWithConfig(*modeFlag, cfg.Server.Mode, debugOverride)
+	mode.InitializeAppModeWithConfig(*modeFlag, cfg.Server.Mode, debugOverride)
 	warnInvalidHostEnvironment()
 	web.SetServerFQDN(web.ResolveStartupFQDN())
 	web.SetDefaultTheme(cfg.Web.UI.Theme)
@@ -660,10 +652,7 @@ func main() {
 	if firstConfigRun {
 		log.Printf("Configuration file: %s", configPath)
 	}
-	modeInfo := string(mode.Get())
-	if mode.IsDebugEnabled() {
-		modeInfo += " [debugging]"
-	}
+	modeInfo := mode.GetAppModeString()
 	log.Printf("Running in mode: %s", modeInfo)
 
 	if len(flag.Args()) != 0 {
@@ -1037,7 +1026,7 @@ func main() {
 		smtpAddress = net.JoinHostPort(host, strconv.Itoa(cfg.Server.Notifications.Email.SMTP.Port))
 	}
 	serverbanner.PrintServerStartupBanner(serverbanner.ServerBannerInfo{
-		AppName: appName, Version: Version, AppMode: string(mode.Get()),
+		AppName: appName, Version: Version, AppMode: mode.GetAppModeString(),
 		StartupDatetime: serverbanner.FormatStartupDatetime(time.Now(), os.Getenv("TZ")),
 		URLs:            urls, OnionAddress: startupOverlayURL(torAddress, cfg.Server.BaseURL),
 		I2PAddress: startupOverlayURL(i2pAddress, cfg.Server.BaseURL), SMTPAddress: smtpAddress, SetupToken: setupToken,
@@ -2311,7 +2300,7 @@ func watchConfiguration(ctx context.Context, configDir string, changed chan<- st
 }
 
 func configurationFingerprint(configDir string) string {
-	paths := []string{filepath.Join(configDir, "server.yml"), filepath.Join(configDir, "server.yaml"), filepath.Join(configDir, "secrets.yml"), filepath.Join(configDir, "yaml.d"), filepath.Join(configDir, "assets")}
+	paths := []string{filepath.Join(configDir, "server.yml"), filepath.Join(configDir, "server.yaml"), filepath.Join(configDir, "secrets.yml"), filepath.Join(configDir, "server.d"), filepath.Join(configDir, "assets")}
 	files := make([]string, 0)
 	for _, path := range paths {
 		info, err := os.Lstat(path)

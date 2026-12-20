@@ -26,7 +26,13 @@ func EarlyBaseURL(path string) string {
 func readEarlySettings(path string, keys []string) map[string]any {
 	merged := make(map[string]any)
 	mergeEarlyFile(merged, path, keys)
-	directory := filepath.Join(filepath.Dir(path), "yaml.d")
+	directory := filepath.Join(filepath.Dir(path), "server.d")
+	if _, err := os.Stat(directory); os.IsNotExist(err) {
+		legacyDirectory := filepath.Join(filepath.Dir(path), "yaml.d")
+		if info, legacyErr := os.Stat(legacyDirectory); legacyErr == nil && info.IsDir() {
+			directory = legacyDirectory
+		}
+	}
 	entries, err := os.ReadDir(directory)
 	if err != nil {
 		return merged

@@ -232,7 +232,7 @@ func TestEnsureStartupDirectoriesEnforcesPrivateModes(t *testing.T) {
 	if err := EnsureStartupDirectories(dirs, false); err != nil {
 		t.Fatal(err)
 	}
-	privateDir := filepath.Join(dirs.Config, "yaml.d")
+	privateDir := filepath.Join(dirs.Config, "server.d")
 	privateFile := filepath.Join(privateDir, "branding.yml")
 	if err := os.Chmod(privateDir, 0o755); err != nil {
 		t.Fatal(err)

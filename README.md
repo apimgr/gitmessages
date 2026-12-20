@@ -63,7 +63,7 @@ gitmessages --port 8080 --address 127.0.0.1
 
 Open `http://127.0.0.1:8080/`. The application uses a read-only embedded catalog and has no operator web panel. Server settings are read from `server.yml` in the configuration directory selected by `--config` or `CONFIG_DIR`.
 
-The server supports `-h`/`--help`, `-v`/`--version`, `--port`, `--address`, `--config`, `--mode`, `--update`, `--service`, `--maintenance`, `--debug`, `--color auto|yes|no`, `--lang CODE`, shell completions/init with `--shell`, and `email test` commands. Use `gitmessages email test --dry-run` to preview and validate templates, or `gitmessages email test --to ADDRESS` to send a test message through the configured SMTP relay. Server settings are documented in the [configuration reference](docs/configuration.md).
+The server supports `-h`/`--help`, `-v`/`--version`, `--port`, `--address`, `--config`, `--mode`, `--update`, `--service`, `--maintenance`, `--debug`, `--color auto|yes|no`, `--lang CODE`, shell completions/init with `--shell`, and `email test` commands. `--mode` overrides the configured mode for that process and does not save a change. Use `gitmessages email test --dry-run` to preview and validate templates, or `gitmessages email test --to ADDRESS` to send a test message through the configured SMTP relay. Server settings are documented in the [configuration reference](docs/configuration.md).
 
 Maintenance commands cover backup and restore, updates, server mode and setup, OpenPGP key management, application secret rotation, security report management, owner tokens and data, and compliance reporting. See the [CLI reference](docs/cli.md) for the command syntax and security requirements.
 
@@ -84,7 +84,7 @@ Use `--output json`, `--output table` or `--output plain` to select the CLI outp
 
 ## Configuration
 
-Server configuration is optional. Settings are read from `server.yml`, `yaml.d/` area files, and `secrets.yml`; the [configuration reference](docs/configuration.md) describes precedence, supported settings, and defaults. The CLI creates its config directory with user-only permissions and writes `cli.yml` with mode `0600`.
+Server configuration is optional. Settings are read from `server.yml`, `server.d/` area files, and `secrets.yml`; the [configuration reference](docs/configuration.md) describes precedence, supported settings, and defaults. The CLI creates its config directory with user-only permissions and writes `cli.yml` with mode `0600`.
 
 ## API
 

@@ -21,13 +21,13 @@ import (
 func TestCreateVerifyAndRestore(t *testing.T) {
 	root := backupTestDir(t)
 	source := filepath.Join(root, "config")
-	if err := os.MkdirAll(filepath.Join(source, "yaml.d"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(source, "server.d"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(source, "server.yml"), []byte("server:\n  port: 64000\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(source, "yaml.d", "web.yml"), []byte("web:\n  baseurl: /\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(source, "server.d", "web.yml"), []byte("web:\n  baseurl: /\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	inputs, err := InputsFromPath(source, "config")
@@ -88,7 +88,7 @@ func TestCreateVerifyAndRestore(t *testing.T) {
 	}
 	for path, want := range map[string]string{
 		filepath.Join(destination, "config", "server.yml"):        "server:\n  port: 64000\n",
-		filepath.Join(destination, "config", "yaml.d", "web.yml"): "web:\n  baseurl: /\n",
+		filepath.Join(destination, "config", "server.d", "web.yml"): "web:\n  baseurl: /\n",
 	} {
 		got, err := os.ReadFile(path)
 		if err != nil || string(got) != want {

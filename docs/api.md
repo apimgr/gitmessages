@@ -48,7 +48,7 @@ The canonical API prefix is `/api/{api_version}`; its default is `/api/v1`, and 
 
 `GET /api/autodiscover` is intentionally unversioned. Its success envelope contains `name`, `version`, `api.current_version`, public `urls`, `cli_versions`, and `cli_min_version`. The `onion` and `i2p` fields appear only when the operator enables their respective exposure settings. The response contains no configuration schema, option list, or credentials.
 
-CLI release files are provisioned by the operator under `{data_dir}/cli/` (or `cli.binary_download.dir` in `yaml.d/maintenance.yml`). The directory contains `{project_name}-cli-{os}-{arch}[.exe]`, `version.txt`, and `sha256.txt`. The server computes each binary's SHA-256 and advertises only entries whose checksum matches. An empty or missing directory advertises no updates, and an unavailable binary returns `404`. Set `cli.binary_download.require_auth` to require a valid Bearer token for downloads; the default is public access.
+CLI release files are provisioned by the operator under `{data_dir}/cli/` (or `cli.binary_download.dir` in `server.yml` or an operator-managed `server.d/` drop-in). The directory contains `{project_name}-cli-{os}-{arch}[.exe]`, `version.txt`, and `sha256.txt`. The server computes each binary's SHA-256 and advertises only entries whose checksum matches. An empty or missing directory advertises no updates, and an unavailable binary returns `404`. Set `cli.binary_download.require_auth` to require a valid Bearer token for downloads; the default is public access.
 
 The server defaults to API version `v1`. Operators may change `server.api_version` to another `v`-prefixed numeric version; changing it requires a restart. Clients should use the discovered `server.api_base` for canonical routes. `/api/swagger`, `/api/graphql`, `/api/healthz`, and `/api/mcp` remain direct aliases for the active version's handlers.
 
@@ -63,7 +63,7 @@ The server defaults to API version `v1`. Operators may change `server.api_versio
 | `/api/healthz` | Unversioned direct health endpoint. |
 | `/api/metrics[/{service}]` | Direct alias for the versioned metrics handlers; each service requires its Bearer token. |
 | `/metrics[/{service}]` | Root metrics aliases; enabled by default when metrics are enabled, and each service requires its Bearer token. |
-| `/healthz` | Optional direct alias for `/server/healthz`; disabled by default and controlled by `server.healthz.root.enabled`. |
+| `/healthz` | Optional direct alias for `/server/healthz`; disabled by default and controlled by `healthz.root.enabled`. |
 | `/server/docs/swagger` | Interactive REST explorer. JavaScript loads the versioned OpenAPI document; without JavaScript, follow the link to the JSON specification. |
 | `/server/docs/graphql` | GraphiQL query explorer with a no-JavaScript POST form. |
 | `/server/help/mcp` | Browser MCP connection guide. |

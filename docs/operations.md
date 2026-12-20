@@ -1,6 +1,6 @@
 # Operations
 
-This guide covers routine maintenance for a running Git Messages server. Configuration lives in `server.yml`, `secrets.yml`, and `yaml.d/`; the service has no administration web panel.
+This guide covers routine maintenance for a running Git Messages server. Configuration lives in `server.yml`, `secrets.yml`, and `server.d/`; the service has no administration web panel.
 
 ## Startup output
 
@@ -23,9 +23,9 @@ Remote libSQL/Turso backup exports application secrets while leaving the remote 
 
 Disaster-recovery restore enforces the configured archive size, total expanded size, file count, and per-file size limits. It does not apply a compression-ratio limit. Archive imports are not available in this product.
 
-For remote libSQL, `server.database.cache.enabled` maintains a local SQLite read cache at `server.database.cache.path`. The cache is refreshed on startup, after successful remote writes, and at `sync_interval`. When `offline_mode` is enabled, an unavailable remote can use only a cache refreshed within `max_age`; this mode is read-only. The cache contains a replica of database records and should be protected like the remote database. It is a performance/offline cache, not a backup.
+For remote libSQL, `db.cache.enabled` maintains a local SQLite read cache at `db.cache.path`. The cache is refreshed on startup, after successful remote writes, and at `sync_interval`. When `offline_mode` is enabled, an unavailable remote can use only a cache refreshed within `max_age`; this mode is read-only. The cache contains a replica of database records and should be protected like the remote database. It is a performance/offline cache, not a backup.
 
-Archives use `.tar.gz`; when `server.backup.encryption_password` is set, they use `.tar.gz.enc` and AES-256-GCM encryption. Compliance mode requires that password before backups can run. Store the password separately from the archive. `backup test [file]` verifies an archive without restoring it; when the file is omitted, it selects the full archive with the latest UTC filename date, breaking ties by file modification time, and also verifies daily and hourly incrementals when present, each with its base. An explicitly selected incremental is verified together with its base.
+Archives use `.tar.gz`; when `backup.encryption_password` is set, they use `.tar.gz.enc` and AES-256-GCM encryption. Compliance mode requires that password before backups can run. Store the password separately from the archive. `backup test [file]` verifies an archive without restoring it; when the file is omitted, it selects the full archive with the latest UTC filename date, breaking ties by file modification time, and also verifies daily and hourly incrementals when present, each with its base. An explicitly selected incremental is verified together with its base.
 
 Restore an archive from the server host:
 
@@ -40,7 +40,7 @@ The built-in scheduler performs daily full and incremental SQLite backups. For r
 
 ## Scheduled maintenance
 
-The scheduler runs inside the server process and stores task state in `server.db`. It resumes eligible missed jobs after restart within `server.scheduler.catch_up_window`. Do not run a separate cron job or system timer for application maintenance. Task schedules, retry settings, and time zone are configured under `server.scheduler` in `yaml.d/maintenance.yml`.
+The scheduler runs inside the server process and stores task state in `server.db`. It resumes eligible missed jobs after restart within `scheduler.catch_up_window`. Do not run a separate cron job or system timer for application maintenance. Task schedules, retry settings, and time zone belong in `server.yml` or an operator-managed drop-in under `server.d/`.
 
 Scheduled work includes SSL renewal, GeoIP and security-feed updates, security-report cleanup, log rotation, disk and health checks, backups, and update checks. Tor and I2P health tasks are registered only when those features are active. Task failures are logged and exposed through the scheduler metrics described in [Internal metrics](metrics.md).
 
@@ -50,13 +50,13 @@ During database maintenance, writes return `503`. Reads continue while the datab
 
 Unexpected handler panics produce a generic 500 response. The stack trace is written to the private application log, never returned to the browser or API client. If the themed error page cannot render, a minimal static fallback is returned.
 
-Enable diagnostics with the persisted `server.mode: debug` setting or `gitmessages --mode debug`; both are explicit opt-ins saved to `server.yml`. `--debug` and `DEBUG=true` enable diagnostics for one process without changing the saved mode. `--debug=false` or `DEBUG=false` disables diagnostics for that process. Debug settings under `server.debug` control pprof, runtime handlers, query/cache logging, optional body previews, and profiling rates.
+Enable diagnostics with the `server.mode: debug` setting or `gitmessages --mode debug`. The flag selects a runtime mode and never writes to `server.yml`. Mode precedence is `--mode`, `MODE`, `server.mode`, then production. Debug remains independent: explicit `--debug` wins, then non-empty `DEBUG`, then debug mode defaults the flag on; development mode does not enable it. Debug settings under `debug` control pprof, runtime handlers, query/cache logging, optional body previews, and profiling rates.
 
 The optional top-level `output.emoji` setting controls startup-banner emoji. An explicit `true` or `false` overrides `NO_COLOR`; an unset value follows automatic terminal detection. `TERM=dumb` always disables emoji. `output.color` can explicitly enable or disable banner color, with `--color` taking precedence.
 
 When enabled, every `/debug/*` endpoint requires the operator token as an `Authorization: Bearer …` header. The handlers return 404 when diagnostics are disabled. Available endpoints include `/debug/pprof/*`, `/debug/vars`, `/debug/config`, `/debug/routes`, `/debug/cache`, `/debug/db`, `/debug/scheduler`, `/debug/memory`, `/debug/goroutines`, and `/debug/error500`. These are root paths and are not part of the versioned API. The command line and expvar `cmdline` value expose only the binary name; configuration credentials and token-shaped log values are redacted.
 
-Standard access logs include status and duration; development mode also includes method and path. Successful `GET` health checks are omitted from request logs in every mode, while failed health checks are logged as errors. Detailed request/response fields and body previews are emitted only when explicit diagnostics are enabled. Request body logging is off by default. If enabled with `server.debug.log_bodies`, previews are bounded by `max_body_log_size` (10 KB by default). Database query logs include operation, table, duration, and error category; query arguments are redacted. Protect access to debug logs and endpoints as operational data.
+Standard access logs include status and duration; development mode also includes method and path. Successful `GET` health checks are omitted from request logs in every mode, while failed health checks are logged as errors. Detailed request/response fields and body previews are emitted only when explicit diagnostics are enabled. Request body logging is off by default. If enabled with `debug.log_bodies`, previews are bounded by `max_body_log_size` (10 KB by default). Database query logs include operation, table, duration, and error category; query arguments are redacted. Protect access to debug logs and endpoints as operational data.
 
 ## Updates
 
@@ -68,7 +68,7 @@ gitmessages --update check
 
 Install an available update with `gitmessages --update` or `gitmessages --update yes`. Select the release channel with `gitmessages --update branch stable`, `beta`, or `devel`. The server stores the selected channel in its configuration. A manual update check or installation follows the configured channel and does not require scheduled-update deferral.
 
-Scheduled checks run daily. They notify the server operator by log and, when configured, email. Automatic installation is disabled by default; configure `server.update.auto_install: true` only when the service manager and installation permissions support the staged restart flow. The `server.update.defer_days` setting applies to scheduled stable and beta releases.
+Scheduled checks run daily. They notify the server operator by log and, when configured, email. Automatic installation is disabled by default; configure `update.auto_install: true` only when the service manager and installation permissions support the staged restart flow. The `update.defer_days` setting applies to scheduled stable and beta releases.
 
 ## Service and email checks
 

@@ -1,5 +1,4 @@
 # gitignore created on 11/25/25 at 12:29
-# Disable reminder in prompt
 ignoredirmessage
 
 # ignore .build_failed files

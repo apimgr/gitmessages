@@ -70,7 +70,7 @@ Install and start the service using the server's service command:
 sudo /usr/local/bin/gitmessages --config /etc/apimgr/gitmessages --service --install
 ```
 
-The command writes and enables the `gitmessages.service` unit, which runs as the `gitmessages` account. Check it with `systemctl status gitmessages` and view logs with `journalctl -u gitmessages`. Configure a reverse proxy for TLS and forward the original host, scheme, and optional path prefix. Add the proxy's address or CIDR to `server.trusted_proxies.additional` before relying on forwarded headers.
+The command writes and enables the `gitmessages.service` unit, which runs as the `gitmessages` account. Check it with `systemctl status gitmessages` and view logs with `journalctl -u gitmessages`. Configure a reverse proxy for TLS and forward the original host, scheme, and optional path prefix. Add the proxy's address or CIDR to `proxy.additional` before relying on forwarded headers.
 
 To remove the installed service, run `sudo /usr/local/bin/gitmessages --config /etc/apimgr/gitmessages --service --uninstall` and confirm the prompt. This deletes the configuration, data, cache, logs, backups, and PID file for the selected paths; the binary and manually created service account remain. Delete the binary and account manually if they are no longer needed.
 

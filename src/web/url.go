@@ -552,14 +552,14 @@ func hostnameValue() string {
 func resolveStartupFQDN(domain, osHostname, envHostname string, addresses []net.IP) string {
 	for _, candidate := range strings.Split(domain, ",") {
 		candidate = strings.TrimSpace(candidate)
-		if IsValidEnvironmentHost(candidate, mode.Get() == mode.Development, projectpaths.ProjectName) {
+		if IsValidEnvironmentHost(candidate, mode.IsAppModeDev(), projectpaths.ProjectName) {
 			return candidate
 		}
 	}
 	if validURLDisplayHost(osHostname) {
 		return strings.TrimSpace(osHostname)
 	}
-	if IsValidEnvironmentHost(envHostname, mode.Get() == mode.Development, projectpaths.ProjectName) {
+	if IsValidEnvironmentHost(envHostname, mode.IsAppModeDev(), projectpaths.ProjectName) {
 		return strings.TrimSpace(envHostname)
 	}
 	for _, wantIPv4 := range []bool{false, true} {

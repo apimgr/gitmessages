@@ -20,7 +20,7 @@ type RateLimitSnapshot struct {
 }
 
 // RateLimitSnapshots returns the newest active counters for fallback seeding.
-func (s *Store) RateLimitSnapshots(ctx context.Context, now time.Time, maxEntries int) ([]RateLimitSnapshot, error) {
+func (s *Store) RateLimitSnapshots(ctx context.Context, now time.Time, maxEntries int) (snapshots []RateLimitSnapshot, returnErr error) {
 	if s == nil {
 		return nil, errors.New("database store is required")
 	}
@@ -32,8 +32,11 @@ func (s *Store) RateLimitSnapshots(ctx context.Context, now time.Time, maxEntrie
 	if err != nil {
 		return nil, fmt.Errorf("read rate limit snapshots: %w", err)
 	}
-	defer rows.Close()
-	var snapshots []RateLimitSnapshot
+	defer func() {
+		if err := rows.Close(); err != nil && returnErr == nil {
+			returnErr = fmt.Errorf("close rate limit snapshots: %w", err)
+		}
+	}()
 	for rows.Next() {
 		var snapshot RateLimitSnapshot
 		if err := rows.Scan(&snapshot.Key, &snapshot.Count, &snapshot.PreviousCount, &snapshot.WindowStart, &snapshot.WindowSeconds, &snapshot.UpdatedAt); err != nil {

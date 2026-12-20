@@ -44,3 +44,5 @@ Makefile
 # Coverage
 coverage.out
 coverage.html
+
+.ci-tmp/
