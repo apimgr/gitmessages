@@ -82,4 +82,4 @@ Install Docker and use the repository Makefile. Go dependencies, builds, tests, 
 make build
 ```
 
-The server and CLI debug binaries for all supported platforms are written to `binaries/`. See [Development](development.md) for the full contributor workflow.
+The server and CLI debug binaries for all supported platforms are written to `$PROJECT_TMP_DIR/go/bin/`. See [Development](development.md) for the full contributor workflow.

@@ -23,7 +23,7 @@ Run `bash scripts/verify-licenses.sh` inside `casjaysdev/go:latest` to check dep
 
 ## Binary integration checks
 
-The `make build` target produces debug binaries for all supported platforms in `binaries/`. The `make test` target runs static analysis, vulnerability scanning, unit tests with coverage, and the basic binary checks. Phase 2 checks are manual and run compiled binaries inside isolated containers. They build from a temporary source copy and clean up their containers and temporary files on exit; E2E preserves redacted failure artifacts in a project-scoped temporary directory.
+The `make build` target produces debug binaries for all supported platforms in `$PROJECT_TMP_DIR/go/bin/`; `make release` writes production binaries and release metadata to `$PROJECT_TMP_DIR/go/release/`. The `make test` target runs static analysis, vulnerability scanning, unit tests with coverage, and the basic binary checks. Phase 2 checks are manual and run compiled binaries inside isolated containers. They build from a temporary source copy and clean up their containers and temporary files on exit; E2E preserves redacted failure artifacts in a project-scoped temporary directory.
 
 ```sh
 ./tests/run_tests.sh
