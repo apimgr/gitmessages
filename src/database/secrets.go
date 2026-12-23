@@ -9,7 +9,10 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"os"
 	"time"
+
+	"github.com/apimgr/gitmessages/src/config"
 )
 
 type generatedSecretPolicy struct {
@@ -26,7 +29,13 @@ var generatedSecretPolicies = []generatedSecretPolicy{
 
 func (s *Store) initializeAppSecrets(ctx context.Context) error {
 	now := time.Now().UTC()
-	return s.Write(ctx, func(tx *sql.Tx) error {
+	legacy := config.LegacyDatabaseSecrets()
+	err := s.Write(ctx, func(tx *sql.Tx) error {
+		for name, value := range legacy {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO app_secrets(name, value, version, updated_at) VALUES(?, ?, 1, ?) ON CONFLICT(name) DO NOTHING`, name, value, now.Format(time.RFC3339)); err != nil {
+				return fmt.Errorf("import legacy application secret %s: %w", name, err)
+			}
+		}
 		for _, policy := range generatedSecretPolicies {
 			var value string
 			var version int64
@@ -64,6 +73,20 @@ func (s *Store) initializeAppSecrets(ctx context.Context) error {
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	if len(legacy) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(legacy))
+	for name := range legacy {
+		names = append(names, name)
+	}
+	if err := config.CompleteLegacyDatabaseSecretMigration(names); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: imported application secrets remain in configuration files: %v\n", err)
+	}
+	return nil
 }
 
 // RotateAppSecret rotates a supported automatically managed application key.

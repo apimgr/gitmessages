@@ -6,20 +6,22 @@ PROJECT_NAME=$(basename "$PROJECT_DIR")
 PROJECT_ORG=$(awk -F ': *' '$1 == "project_org" {print $2; exit}' "$PROJECT_DIR/IDEA.md")
 INTERNAL_NAME=$(awk -F ': *' '$1 == "internal_name" {print $2; exit}' "$PROJECT_DIR/IDEA.md")
 DOCKER_TIMEOUT=${DOCKER_TIMEOUT:-3600}
-DOCKER_MEM=${DOCKER_MEM:-4g}
+DOCKER_MEM=${DOCKER_MEM:-8g}
 DOCKER_CPUS=${DOCKER_CPUS:-2}
 if [ -z "$PROJECT_ORG" ] || [ -z "$INTERNAL_NAME" ]; then
   printf '%s\n' 'IDEA.md must define project_org and internal_name.' >&2
   exit 78
 fi
-TMP_PARENT=${TMPDIR:-/tmp}/$PROJECT_ORG
+TMP_ROOT=${TMPDIR:-$HOME/.local/tmp}
+PROJECT_TMP_DIR=${PROJECT_TMP_DIR:-$TMP_ROOT/$PROJECT_ORG/$INTERNAL_NAME}
+TMP_PARENT=$PROJECT_TMP_DIR/runs
 mkdir -p "$TMP_PARENT"
 TEST_TMP_DIR=$(mktemp -d "$TMP_PARENT/${INTERNAL_NAME}-XXXXXX")
 chmod 0700 "$TEST_TMP_DIR"
 cleanup() { python3 -c 'import shutil,sys; shutil.rmtree(sys.argv[1])' "$TEST_TMP_DIR"; }
 trap cleanup EXIT INT TERM
-MODULE_CACHE=${GO_CACHE:-${GO_MODULE_CACHE:-"$HOME/go/pkg/mod"}}
-BUILD_CACHE=${GO_BUILD:-${GO_BUILD_CACHE:-"$HOME/.cache/go-build/$PROJECT_NAME"}}
+MODULE_CACHE=${GO_CACHE:-$PROJECT_TMP_DIR/go/mod}
+BUILD_CACHE=${GO_BUILD:-$PROJECT_TMP_DIR/go/build}
 mkdir -p "$TEST_TMP_DIR/source" "$TEST_TMP_DIR/binaries" "$MODULE_CACHE" "$BUILD_CACHE"
 random_suffix() { printf '%04x%04x' "$RANDOM" "$RANDOM"; }
 tar -C "$PROJECT_DIR" --exclude=.git --exclude=binaries --exclude=releases -cf - . | tar -C "$TEST_TMP_DIR/source" -xf -

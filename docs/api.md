@@ -44,6 +44,8 @@ The canonical API prefix is `/api/{api_version}`; its default is `/api/v1`, and 
 | GET | `/api/{api_version}/server/swagger` | Return OpenAPI JSON |
 | POST | `/api/{api_version}/server/mcp`, `/api/mcp`, `/mcp` | MCP JSON-RPC tools for the public catalog and stateless message builder |
 
+Health responses include `status`, component `checks`, version/build details, and public aggregate statistics. When the service is degraded by a configuration migration or conflicting legacy settings, JSON includes `degraded_reasons`; plain text and the server health page show localized labels for those reasons. Configuration issues are reported by category and never expose credential values or setting names.
+
 ## Autodiscovery
 
 `GET /api/autodiscover` is intentionally unversioned. Its success envelope contains `name`, `version`, `api.current_version`, public `urls`, `cli_versions`, and `cli_min_version`. The `onion` and `i2p` fields appear only when the operator enables their respective exposure settings. The response contains no configuration schema, option list, or credentials.

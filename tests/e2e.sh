@@ -15,7 +15,9 @@ if ! command -v docker >/dev/null 2>&1; then
   exit 69
 fi
 
-tmp_parent=${TMPDIR:-/tmp}/$project_org
+tmp_root=${TMPDIR:-$HOME/.local/tmp}
+project_tmp_dir=${PROJECT_TMP_DIR:-$tmp_root/$project_org/$internal_name}
+tmp_parent=$project_tmp_dir/runs
 mkdir -p "$tmp_parent"
 test_dir=$(mktemp -d "$tmp_parent/${internal_name}-XXXXXX")
 chmod 0700 "$test_dir"
@@ -25,11 +27,11 @@ chmod 0755 "$test_dir/runtime"
 mkdir -p "$test_dir/runtime/artifacts"
 chmod 0700 "$test_dir/runtime/artifacts"
 tar -C "$project_dir" --exclude=.git --exclude=binaries --exclude=releases -cf - . | tar -C "$test_dir/source" -xf -
-module_cache=${GO_CACHE:-${GO_MODULE_CACHE:-"$HOME/go/pkg/mod"}}
-build_cache=${GO_BUILD:-${GO_BUILD_CACHE:-"$HOME/.cache/go-build/$project_name"}}
+module_cache=${GO_CACHE:-${project_tmp_dir:-$PROJECT_TMP_DIR}/go/mod}
+build_cache=${GO_BUILD:-${project_tmp_dir:-$PROJECT_TMP_DIR}/go/build}
 mkdir -p "$module_cache" "$build_cache"
 docker_timeout=${DOCKER_TIMEOUT:-3600}
-docker_mem=${DOCKER_MEM:-4g}
+docker_mem=${DOCKER_MEM:-8g}
 docker_cpus=${DOCKER_CPUS:-2}
 random_suffix() { printf '%04x%04x' "$RANDOM" "$RANDOM"; }
 network="${project_name}-$(random_suffix)"

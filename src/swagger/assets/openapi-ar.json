@@ -198,6 +198,12 @@
                       },
                       "type": "object"
                     },
+                    "degraded_reasons": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
                     "features": {
                       "additionalProperties": {},
                       "type": "object"
@@ -1692,6 +1698,12 @@
                         "type": "string"
                       },
                       "type": "object"
+                    },
+                    "degraded_reasons": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
                     },
                     "features": {
                       "additionalProperties": {},

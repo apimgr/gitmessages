@@ -32,6 +32,11 @@ jobs:
     container:
       image: casjaysdev/go:latest
       options: "--user 0:0"
+    env:
+      CGO_ENABLED: "0"
+      TMPDIR: /tmp
+      GOMODCACHE: /usr/local/share/go/pkg/mod
+      GOCACHE: /usr/local/share/go/cache
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - run: go vet ./...
@@ -86,14 +91,20 @@ jobs:
       options: "--user 0:0"
     env:
       CGO_ENABLED: "0"
+      TMPDIR: /tmp
+      GOMODCACHE: /usr/local/share/go/pkg/mod
+      GOCACHE: /usr/local/share/go/cache
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Run tests with coverage
         run: |
-          mkdir -p "/tmp/${{ github.repository_owner }}"
-          COVDIR=$(mktemp -d "/tmp/${{ github.repository_owner }}/$(basename "${{ github.repository }}")-XXXXXX")
+          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/apimgr/gitmessages"
+          mkdir -p "$PROJECT_TMP_DIR/runs" /usr/local/share/go/pkg/mod /usr/local/share/go/cache
+          COVDIR=$(mktemp -d "$PROJECT_TMP_DIR/runs/$(basename "${{ github.repository }}")-XXXXXX")
           echo "COVDIR=$COVDIR" >> "$GITHUB_ENV"
-          go test -cover -coverprofile="$COVDIR/coverage.out" ./...
+          mkdir -p "$COVDIR/data"
+          TMPDIR="$COVDIR" go test -cover ./... -args -test.gocoverdir="$COVDIR/data"
+          go tool covdata textfmt -i="$COVDIR/data" -o="$COVDIR/coverage.out"
       - name: Enforce coverage threshold
         run: |
           THRESHOLD=60
@@ -102,6 +113,9 @@ jobs:
             echo "::error::coverage $PCT% < threshold $THRESHOLD%"
             exit 1
           fi
+      - name: Remove test run data
+        if: always() && env.COVDIR != ''
+        run: rm -r -- "$COVDIR"
 
   build:
     if: github.event_name != 'schedule'
@@ -112,6 +126,9 @@ jobs:
       options: "--user 0:0"
     env:
       CGO_ENABLED: "0"
+      TMPDIR: /tmp
+      GOMODCACHE: /usr/local/share/go/pkg/mod
+      GOCACHE: /usr/local/share/go/cache
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - run: go build -buildvcs=false ./...
@@ -122,6 +139,10 @@ jobs:
       image: casjaysdev/go:latest
       options: "--user 0:0"
     env:
+      CGO_ENABLED: "0"
+      TMPDIR: /tmp
+      GOMODCACHE: /usr/local/share/go/pkg/mod
+      GOCACHE: /usr/local/share/go/cache
       GOFLAGS: -buildvcs=false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

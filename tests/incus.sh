@@ -30,18 +30,20 @@ if [[ -z $project_org || -z $internal_name || -z $internal_org ]]; then
   exit 78
 fi
 
-tmp_parent=${TMPDIR:-/tmp}/$project_org
+tmp_root=${TMPDIR:-$HOME/.local/tmp}
+project_tmp_dir=${PROJECT_TMP_DIR:-$tmp_root/$project_org/$internal_name}
+tmp_parent=$project_tmp_dir/runs
 mkdir -p "$tmp_parent"
 test_dir=$(mktemp -d "$tmp_parent/${internal_name}-XXXXXX")
 chmod 0700 "$test_dir"
-go_cache=${GO_CACHE:-$HOME/go/pkg/mod}
-go_build=${GO_BUILD:-$HOME/.cache/go-build/$project_name}
+go_cache=${GO_CACHE:-$project_tmp_dir/go/mod}
+go_build=${GO_BUILD:-$project_tmp_dir/go/build}
 mkdir -p "$test_dir/binaries" "$go_cache" "$go_build"
 task_suffix=$(printf '%04x%04x' "$RANDOM" "$RANDOM")
 prefix="${project_name}-${task_suffix}"
 incus_cpus=${INCUS_CPUS:-2}
 incus_mem=${INCUS_MEM:-4GiB}
-docker_mem=${DOCKER_MEM:-4g}
+docker_mem=${DOCKER_MEM:-8g}
 docker_cpus=${DOCKER_CPUS:-2}
 created=()
 incus_exec() { timeout "${INCUS_EXEC_TIMEOUT:-30}" incus exec "$@"; }

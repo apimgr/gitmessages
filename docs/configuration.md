@@ -32,7 +32,7 @@ Use this layout for a drop-in:
     └── i2p.yml
 ```
 
-Area names are conventions; the loader accepts supported settings in any merged YAML file. Do not put credentials in a drop-in. Supported legacy keys are migrated in place in `server.yml` and each regular YAML drop-in, with a private byte-for-byte `.bak` beside each changed file. The loader keeps legacy values active when a read-only directory prevents migration. Any remaining unknown key causes configuration loading to fail.
+Area names are conventions; the loader accepts supported settings in any merged YAML file. Do not put credentials in a drop-in. Supported legacy keys are migrated in place in `server.yml` and each regular YAML drop-in, with a private byte-for-byte `.bak` beside each changed file. The loader keeps legacy values active when a read-only directory prevents migration. Unresolved encrypted DNS credentials or conflicting legacy provider aliases remain in their source file and mark health as degraded; inspect `/server/healthz` for the reason category. Any remaining unknown key causes configuration loading to fail.
 
 ## Server settings
 

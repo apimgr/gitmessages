@@ -49,20 +49,21 @@ type HealthRequestCounterBatch struct {
 }
 
 type healthResponse struct {
-	Project        healthProject     `json:"project"`
-	Status         string            `json:"status"`
-	PendingRestart *bool             `json:"pending_restart,omitempty"`
-	RestartReason  []string          `json:"restart_reason,omitempty"`
-	Maintenance    *maintenance.Info `json:"maintenance,omitempty"`
-	Version        string            `json:"version"`
-	GoVersion      string            `json:"go_version"`
-	Build          healthBuild       `json:"build"`
-	Mode           string            `json:"mode"`
-	Uptime         string            `json:"uptime"`
-	Timestamp      string            `json:"timestamp"`
-	Features       map[string]any    `json:"features"`
-	Checks         map[string]string `json:"checks"`
-	Stats          HealthStats       `json:"stats"`
+	Project         healthProject     `json:"project"`
+	Status          string            `json:"status"`
+	PendingRestart  *bool             `json:"pending_restart,omitempty"`
+	RestartReason   []string          `json:"restart_reason,omitempty"`
+	DegradedReasons []string          `json:"degraded_reasons,omitempty"`
+	Maintenance     *maintenance.Info `json:"maintenance,omitempty"`
+	Version         string            `json:"version"`
+	GoVersion       string            `json:"go_version"`
+	Build           healthBuild       `json:"build"`
+	Mode            string            `json:"mode"`
+	Uptime          string            `json:"uptime"`
+	Timestamp       string            `json:"timestamp"`
+	Features        map[string]any    `json:"features"`
+	Checks          map[string]string `json:"checks"`
+	Stats           HealthStats       `json:"stats"`
 }
 
 func buildHealthResponse() (healthResponse, int) {
@@ -81,6 +82,11 @@ func buildHealthResponse() (healthResponse, int) {
 	}
 	checks := map[string]string{"database": "ok", "disk": "ok", "config": "ok"}
 	status := "healthy"
+	degradedReasons := config.ConfigMigrationDegradedReasons()
+	if len(degradedReasons) > 0 {
+		checks["config"] = "degraded"
+		status = "degraded"
+	}
 	for name, feature := range features {
 		encoded, err := json.Marshal(feature)
 		if err != nil {
@@ -140,6 +146,9 @@ func buildHealthResponse() (healthResponse, int) {
 		status = "shutting_down"
 		statusCode = http.StatusServiceUnavailable
 	}
+	if status != "degraded" {
+		degradedReasons = nil
+	}
 	tagline := strings.TrimSpace(branding.Tagline)
 	description := strings.TrimSpace(branding.Description)
 	if tagline == "" {
@@ -165,7 +174,8 @@ func buildHealthResponse() (healthResponse, int) {
 	}
 	return healthResponse{
 		Project: healthProject{Name: seoBrandingTitle(), Tagline: tagline, Description: description},
-		Status:  status, PendingRestart: pendingRestart, RestartReason: restartReasons, Maintenance: maintenanceDetails,
+		Status:  status, PendingRestart: pendingRestart, RestartReason: restartReasons,
+		DegradedReasons: degradedReasons, Maintenance: maintenanceDetails,
 		Version: serverVersion, GoVersion: runtime.Version(),
 		Build: healthBuild{Commit: serverCommit, Date: buildDate},
 		Mode:  mode.GetAppModeString(), Uptime: compactHealthUptime(time.Since(serverStartedAt)),
@@ -210,6 +220,12 @@ func healthHTMLContent(r *http.Request, value healthResponse) string {
 		writeHealthHTMLField(&output, r, "pending_restart", "true")
 		if len(value.RestartReason) > 0 {
 			writeHealthHTMLField(&output, r, "restart_reason", strings.Join(value.RestartReason, ", "))
+		}
+	}
+	if len(value.DegradedReasons) > 0 {
+		fmt.Fprintf(&output, `<h3>%s</h3>`, html.EscapeString(tr(r, "health.degraded_reasons_title")))
+		for _, reason := range value.DegradedReasons {
+			fmt.Fprintf(&output, `<p>%s</p>`, html.EscapeString(tr(r, "health.degraded_reasons."+reason)))
 		}
 	}
 	if value.Maintenance != nil {
@@ -415,6 +431,13 @@ func humanHealthText(r *http.Request, value healthResponse) string {
 			writeHealthTextField(&output, r, "restart_reason", strings.Join(value.RestartReason, ", "))
 		}
 	}
+	if len(value.DegradedReasons) > 0 {
+		labels := make([]string, 0, len(value.DegradedReasons))
+		for _, reason := range value.DegradedReasons {
+			labels = append(labels, tr(r, "health.degraded_reasons."+reason))
+		}
+		writeHealthTextField(&output, r, "health.degraded_reasons_title", strings.Join(labels, ", "))
+	}
 	if value.Maintenance != nil {
 		info := value.Maintenance
 		fmt.Fprintf(&output, "%s\n", tr(r, "health.maintenance.title"))
@@ -490,6 +513,9 @@ func healthText(value healthResponse) string {
 	}
 	if len(value.RestartReason) > 0 {
 		fmt.Fprintf(&output, "restart_reason: %s\n", strings.Join(value.RestartReason, ", "))
+	}
+	if len(value.DegradedReasons) > 0 {
+		fmt.Fprintf(&output, "degraded_reasons: %s\n", strings.Join(value.DegradedReasons, ", "))
 	}
 	if value.Maintenance != nil {
 		fmt.Fprintf(&output, "maintenance.reason: %s\nmaintenance.message: %s\nmaintenance.since: %s\nmaintenance.self_healing.enabled: %t\nmaintenance.self_healing.exhausted: %t\nmaintenance.self_healing.attempts: %d\n", value.Maintenance.Reason, value.Maintenance.Message, value.Maintenance.Since, value.Maintenance.SelfHealing.Enabled, value.Maintenance.SelfHealing.Exhausted, value.Maintenance.SelfHealing.Attempts)

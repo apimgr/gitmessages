@@ -5,11 +5,35 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/apimgr/gitmessages/src/maintenance"
 )
+
+func TestHealthDegradedReasonsAppearAcrossFormats(t *testing.T) {
+	value := healthResponse{Status: "degraded", DegradedReasons: []string{"config_conflict", "config_migration_failed"}}
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(encoded, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := payload["degraded_reasons"].([]any); !ok || len(got) != 2 {
+		t.Fatalf("JSON degraded_reasons = %v", payload["degraded_reasons"])
+	}
+	if !strings.Contains(healthText(value), "degraded_reasons: config_conflict, config_migration_failed\n") {
+		t.Fatal("plain text health omitted degraded reasons")
+	}
+	request := httptest.NewRequest(http.MethodGet, "/server/healthz", nil)
+	htmlContent := healthHTMLContent(request, value)
+	if !strings.Contains(htmlContent, tr(request, "health.degraded_reasons_title")) || !strings.Contains(htmlContent, tr(request, "health.degraded_reasons.config_conflict")) {
+		t.Fatalf("HTML health omitted translated degraded reason labels: %s", htmlContent)
+	}
+}
 
 func testMaintenanceInfo() maintenance.Info {
 	last := "2026-11-26T12:00:00Z"

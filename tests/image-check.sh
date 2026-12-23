@@ -10,7 +10,9 @@ internal_name=$(awk -F ': *' '$1 == "internal_name" {print $2; exit}' "$project_
   exit 78
 }
 
-temp_parent=${TMPDIR:-/tmp}/$project_org
+tmp_root=${TMPDIR:-$HOME/.local/tmp}
+project_tmp_dir=${PROJECT_TMP_DIR:-$tmp_root/$project_org/$internal_name}
+temp_parent=$project_tmp_dir/runs
 mkdir -p "$temp_parent"
 chmod 0700 "$temp_parent"
 temp_dir=$(mktemp -d "$temp_parent/${internal_name}-image-check-XXXXXX")

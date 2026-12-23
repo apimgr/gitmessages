@@ -1508,3 +1508,198 @@ func TestMigrateLegacyDropInsRejectsNonDirectoryDestination(t *testing.T) {
 		t.Fatalf("legacy directory was not preserved: info=%v err=%v", info, err)
 	}
 }
+
+func TestMigrateLegacyConfigFileAppliesTailRuleAndDNSCredentialAliases(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "server.yml")
+	legacy := "server:\n  web:\n    cache:\n      static:\n        max:\n          age: 7\n  ssl:\n    letsencrypt:\n      dns_credentials_CF_TOKEN: old-token\n      dns_credentials: {CF_TOKEN: canonical-token}\n"
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateLegacyConfigFile(path); err != nil {
+		t.Fatal(err)
+	}
+	values, err := readConfigMap(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := getConfigPath(values, []string{"web", "cache", "static", "max_age"}); !ok || fmt.Sprint(got) != "7" {
+		t.Fatalf("tail rule result = %v (found %t), want 7", got, ok)
+	}
+	if got, ok := getConfigPath(values, []string{"ssl", "letsencrypt", "dns_credentials", "CF_TOKEN"}); !ok || got != "canonical-token" {
+		t.Fatalf("canonical DNS credential = %v (found %t), want canonical-token", got, ok)
+	}
+}
+
+func TestMigrateLegacyDNSProviderAliasesPreserveConflicts(t *testing.T) {
+	ResetConfigMigrationHealth()
+	directory := t.TempDir()
+	path := filepath.Join(directory, "server.yml")
+	if err := os.WriteFile(path, []byte("server:\n  ssl:\n    dns01:\n      provider: cloudflare\n    letsencrypt:\n      provider: route53\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateLegacyConfigFile(path); err != nil {
+		t.Fatal(err)
+	}
+	var document yaml.Node
+	if err := yaml.Unmarshal([]byte("ssl:\n  dns01:\n    provider: cloudflare\n  letsencrypt:\n    provider: route53\n"), &document); err != nil {
+		t.Fatal(err)
+	}
+	root := document.Content[0]
+	if !migrateLegacyDNSProvider(root) {
+		t.Fatal("conflicting DNS provider aliases did not trigger preservation")
+	}
+	if !yamlNodeExists(root, []string{"ssl", "dns01", "provider"}) || !yamlNodeExists(root, []string{"ssl", "letsencrypt", "provider"}) {
+		t.Fatal("conflicting DNS provider aliases were not preserved")
+	}
+	if got := ConfigMigrationDegradedReasons(); len(got) != 1 || got[0] != "config_conflict" {
+		t.Fatalf("migration degraded reasons = %v, want config_conflict", got)
+	}
+	if _, err := Load(path); err != nil {
+		t.Fatalf("configuration with preserved provider conflict did not load: %v", err)
+	}
+	if got := ConfigMigrationDegradedReasons(); len(got) != 1 || got[0] != "config_conflict" {
+		t.Fatalf("loaded migration degraded reasons = %v, want config_conflict", got)
+	}
+}
+
+func TestMigrateEncryptedLegacyDNSCredentials(t *testing.T) {
+	ResetConfigMigrationHealth()
+	directory := t.TempDir()
+	path := filepath.Join(directory, "server.yml")
+	key := []byte("0123456789abcdef0123456789abcdef")
+	keyValue := base64.RawURLEncoding.EncodeToString(key)
+	encrypted, err := sealDNSCredential(key, `{"CF_DNS_API_TOKEN":"private-token"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := fmt.Sprintf("server:\n  security:\n    encryption_key: %s\n  ssl:\n    letsencrypt:\n      dns_provider: cloudflare\n      credentials_encrypted: %s\n", keyValue, encrypted)
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateLegacyConfigFile(path); err != nil {
+		t.Fatal(err)
+	}
+	values, err := readConfigMap(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	credential, ok := getConfigPath(values, []string{"ssl", "letsencrypt", "dns_credentials", "CF_DNS_API_TOKEN"})
+	if !ok || !strings.HasPrefix(fmt.Sprint(credential), "enc:v1:") {
+		t.Fatalf("migrated DNS credential = %v (found %t), want encrypted value", credential, ok)
+	}
+	if strings.Contains(fmt.Sprint(values), "private-token") || len(ConfigMigrationDegradedReasons()) != 0 {
+		t.Fatal("successful DNS migration exposed plaintext or marked configuration degraded")
+	}
+}
+
+func TestMigrateEncryptedLegacyDNSCredentialsFailureIsDegradedAndPreserved(t *testing.T) {
+	ResetConfigMigrationHealth()
+	directory := t.TempDir()
+	path := filepath.Join(directory, "server.yml")
+	legacy := "server:\n  port: 8081\n  ssl:\n    letsencrypt:\n      credentials_encrypted: enc:v1:invalid\n"
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateLegacyConfigFile(path); err != nil {
+		t.Fatal(err)
+	}
+	values, err := readConfigMap(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := getConfigPath(values, []string{"ssl", "letsencrypt", "credentials_encrypted"}); !ok {
+		t.Fatal("failed legacy DNS credential was removed")
+	}
+	if got := ConfigMigrationDegradedReasons(); len(got) != 1 || got[0] != "config_migration_failed" {
+		t.Fatalf("migration degraded reasons = %v, want config_migration_failed", got)
+	}
+	backup, err := os.ReadFile(path + ".bak")
+	if err != nil || !strings.Contains(string(backup), "credentials_encrypted") {
+		t.Fatalf("migration backup did not preserve failed legacy value: %s, %v", backup, err)
+	}
+	if _, err := Load(path); err != nil {
+		t.Fatalf("configuration with preserved encrypted DNS value did not load: %v", err)
+	}
+	if got := ConfigMigrationDegradedReasons(); len(got) != 1 || got[0] != "config_migration_failed" {
+		t.Fatalf("loaded migration degraded reasons = %v, want config_migration_failed", got)
+	}
+}
+
+func TestNormalizeMetricsTokenMigrationPaths(t *testing.T) {
+	input := map[string]any{
+		"metrics": map[string]any{
+			"prometheus": map[string]any{"token": "prom-token"},
+			"grafana":    map[string]any{"token": "graf-token"},
+			"loki": map[string]any{
+				"url": "https://logs.example.test/api/v1/push", "tenant": "team-a",
+				"token": map[string]any{"pull": "pull-token", "push": "push-token"},
+			},
+		},
+	}
+	runtime := normalizeConfigMap(input)
+	for _, expected := range []struct {
+		path []string
+		want string
+	}{
+		{[]string{"server", "metrics", "auth", "tokens", "prometheus"}, "prom-token"},
+		{[]string{"server", "metrics", "auth", "tokens", "grafana"}, "graf-token"},
+		{[]string{"server", "metrics", "auth", "tokens", "loki"}, "pull-token"},
+		{[]string{"server", "metrics", "loki", "push_token"}, "push-token"},
+		{[]string{"server", "metrics", "loki", "url"}, "https://logs.example.test/api/v1/push"},
+	} {
+		got, ok := getConfigPath(runtime, expected.path)
+		if !ok || got != expected.want {
+			t.Errorf("runtime metric setting %v = %v (found %t), want %q", expected.path, got, ok, expected.want)
+		}
+	}
+	public := canonicalConfigMap(runtime)
+	for _, expected := range []struct {
+		path []string
+		want string
+	}{
+		{[]string{"metrics", "prometheus", "token"}, "prom-token"},
+		{[]string{"metrics", "grafana", "token"}, "graf-token"},
+		{[]string{"metrics", "loki", "token", "pull"}, "pull-token"},
+		{[]string{"metrics", "loki", "token", "push"}, "push-token"},
+	} {
+		got, ok := getConfigPath(public, expected.path)
+		if !ok || got != expected.want {
+			t.Errorf("public metric setting %v = %v (found %t), want %q", expected.path, got, ok, expected.want)
+		}
+	}
+}
+
+func TestMigrateLegacyConfigSpecificAliases(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "server.yml")
+	legacy := "server:\n  cors:\n    allowed_origins: [https://example.test]\n  csrf:\n    enabled: false\n  logging:\n    loki:\n      push_url: https://logs.example.test/api/v1/push\n      tenant_id: team-a\n      auth_bearer_token: push-token\n  metrics:\n    auth:\n      tokens:\n        prometheus: prom-token\n        loki: pull-token\n  branding:\n    footer_text: 'hello <world>'\n"
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateLegacyConfigFile(path); err != nil {
+		t.Fatal(err)
+	}
+	values, err := readConfigMap(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []struct {
+		path []string
+		want string
+	}{
+		{[]string{"web", "cors", "allowed_origins"}, "[https://example.test]"},
+		{[]string{"web", "csrf", "enabled"}, "false"},
+		{[]string{"metrics", "loki", "url"}, "https://logs.example.test/api/v1/push"},
+		{[]string{"metrics", "loki", "tenant"}, "team-a"},
+		{[]string{"metrics", "loki", "token", "push"}, "push-token"},
+		{[]string{"metrics", "loki", "token", "pull"}, "pull-token"},
+		{[]string{"metrics", "prometheus", "token"}, "prom-token"},
+		{[]string{"branding", "content", "footer", "body"}, "<p>hello &lt;world&gt;</p>"},
+	} {
+		got, ok := getConfigPath(values, expected.path)
+		if !ok || fmt.Sprint(got) != expected.want {
+			t.Errorf("migrated setting %v = %v (found %t), want %q", expected.path, got, ok, expected.want)
+		}
+	}
+}

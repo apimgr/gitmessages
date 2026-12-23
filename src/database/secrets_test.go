@@ -4,9 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"encoding/base64"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/apimgr/gitmessages/src/config"
 )
 
 func TestGeneratedAppSecretsInitializeOnceAndRotateWithGrace(t *testing.T) {
@@ -85,6 +89,51 @@ func TestGeneratedAppSecretsInitializeOnceAndRotateWithGrace(t *testing.T) {
 	}
 	if remaining != 0 {
 		t.Fatalf("expired previous key rows remain: %d", remaining)
+	}
+}
+
+func TestOpenSQLiteImportsAndRemovesLegacyConfigurationSecrets(t *testing.T) {
+	directory := t.TempDir()
+	configPath := filepath.Join(directory, "server.yml")
+	original := "server:\n  security:\n    installation_secret: legacy-installation-secret\n    installation_secret_previous: legacy-previous-secret\n    installation_secret_previous_expires: 2030-01-01T00:00:00Z\n    encryption_key_previous: legacy-encryption-secret\n"
+	if err := os.WriteFile(configPath, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.Load(configPath); err != nil {
+		t.Fatalf("load legacy configuration: %v", err)
+	}
+	store, err := OpenSQLite(filepath.Join(directory, "server.db"), 1)
+	if err != nil {
+		t.Fatalf("open SQLite store: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	for name, want := range map[string]string{
+		"installation_secret":                "legacy-installation-secret",
+		"installation_secret_previous":       "legacy-previous-secret",
+		"installation_secret_previous_until": "2030-01-01T00:00:00Z",
+		"encryption_key_previous":            "legacy-encryption-secret",
+	} {
+		var got string
+		if err := store.Read().QueryRow(`SELECT value FROM app_secrets WHERE name = ?`, name).Scan(&got); err != nil {
+			t.Errorf("read imported secret %s: %v", name, err)
+			continue
+		}
+		if got != want {
+			t.Errorf("imported secret %s = %q, want %q", name, got, want)
+		}
+	}
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, legacy := range []string{"legacy-installation-secret", "legacy-previous-secret", "legacy-encryption-secret", "previous_expires"} {
+		if strings.Contains(string(data), legacy) {
+			t.Errorf("legacy database secret %q remains in server.yml", legacy)
+		}
+	}
+	backup, err := os.ReadFile(configPath + ".bak")
+	if err != nil || !strings.Contains(string(backup), "legacy-installation-secret") {
+		t.Fatalf("configuration backup does not preserve imported values: %s, %v", backup, err)
 	}
 }
 
