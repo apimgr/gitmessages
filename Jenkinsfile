@@ -80,7 +80,7 @@ pipeline {
                     env.LDFLAGS = "-s -w -X 'main.Version=${env.VERSION}' -X 'main.CommitID=${env.COMMIT_ID}' -X 'main.BuildEpoch=${env.BUILD_EPOCH}' -X 'main.OfficialSite=${env.OFFICIAL_SITE}'"
                     env.HAS_CLI = sh(script: '[ -d src/client ] && echo true || echo false', returnStdout: true).trim()
                 }
-                sh 'mkdir -p ${BINDIR} ${RELDIR} ${GO_CACHE} ${GO_BUILD}'
+                sh 'mkdir -p ${BINDIR} ${RELDIR} ${GO_CACHE} ${GO_BUILD} ${PROJECT_TMP_DIR}/runs'
                 echo "Build type: ${BUILD_TYPE}, Version: ${VERSION}"
             }
         }
@@ -408,15 +408,6 @@ pipeline {
         stage('Test') {
             agent { label 'amd64' }
             steps {
-                sh '''
-                    docker run --rm --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
-                        -v ${WORKSPACE}:/app \
-                        -v ${GO_CACHE}:/usr/local/share/go/pkg/mod -e GOMODCACHE=/usr/local/share/go/pkg/mod \
-                        -v ${GO_BUILD}:/usr/local/share/go/cache -e GOCACHE=/usr/local/share/go/cache \
-                        -w /app \
-                        casjaysdev/go:latest \
-                        go test -v -cover ./...
-                '''
                 // Coverage gate, the same 60% as the other providers: the profile goes to a temp dir, never into the workspace
                 sh '''
                     mkdir -p "${PROJECT_TMP_DIR}/runs"
@@ -508,8 +499,14 @@ pipeline {
                 sh '''
                     docker run --rm --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                         -v ${WORKSPACE}:/app \
+                        -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                         -w /app \
                         -e GOFLAGS=-buildvcs=false \
+                        -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                        -e GOCACHE=/usr/local/share/go/cache \
+                        -e TMPDIR=${PROJECT_TMP_DIR}/runs \
+                        -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                        -v ${GO_BUILD}:/usr/local/share/go/cache \
                         casjaysdev/go:latest \
                         cyclonedx-gomod mod -json -output "${RELDIR}/${PROJECT_NAME}-${VERSION}-sbom.cdx.json"
                 '''
@@ -518,8 +515,10 @@ pipeline {
                     FILES="$(ls)"
                     sha256sum $FILES > sha256.txt
                     sha512sum $FILES > sha512.txt
+                    mkdir -p "${WORKSPACE}/binaries"
+                    cp -a "${RELDIR}/." "${WORKSPACE}/binaries/"
                 '''
-                archiveArtifacts artifacts: 'releases/*', fingerprint: true
+                archiveArtifacts artifacts: 'binaries/*', fingerprint: true
             }
         }
 
@@ -547,8 +546,14 @@ pipeline {
                 sh '''
                     docker run --rm --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                         -v ${WORKSPACE}:/app \
+                        -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                         -w /app \
                         -e GOFLAGS=-buildvcs=false \
+                        -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                        -e GOCACHE=/usr/local/share/go/cache \
+                        -e TMPDIR=${PROJECT_TMP_DIR}/runs \
+                        -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                        -v ${GO_BUILD}:/usr/local/share/go/cache \
                         casjaysdev/go:latest \
                         cyclonedx-gomod mod -json -output "${RELDIR}/${PROJECT_NAME}-${VERSION}-sbom.cdx.json"
                 '''
@@ -557,8 +562,10 @@ pipeline {
                     FILES="$(ls)"
                     sha256sum $FILES > sha256.txt
                     sha512sum $FILES > sha512.txt
+                    mkdir -p "${WORKSPACE}/binaries"
+                    cp -a "${RELDIR}/." "${WORKSPACE}/binaries/"
                 '''
-                archiveArtifacts artifacts: 'releases/*', fingerprint: true
+                archiveArtifacts artifacts: 'binaries/*', fingerprint: true
             }
         }
 
@@ -586,8 +593,14 @@ pipeline {
                 sh '''
                     docker run --rm --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                         -v ${WORKSPACE}:/app \
+                        -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                         -w /app \
                         -e GOFLAGS=-buildvcs=false \
+                        -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                        -e GOCACHE=/usr/local/share/go/cache \
+                        -e TMPDIR=${PROJECT_TMP_DIR}/runs \
+                        -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                        -v ${GO_BUILD}:/usr/local/share/go/cache \
                         casjaysdev/go:latest \
                         cyclonedx-gomod mod -json -output "${RELDIR}/${PROJECT_NAME}-${VERSION}-sbom.cdx.json"
                 '''
@@ -596,8 +609,10 @@ pipeline {
                     FILES="$(ls)"
                     sha256sum $FILES > sha256.txt
                     sha512sum $FILES > sha512.txt
+                    mkdir -p "${WORKSPACE}/binaries"
+                    cp -a "${RELDIR}/." "${WORKSPACE}/binaries/"
                 '''
-                archiveArtifacts artifacts: 'releases/*', fingerprint: true
+                archiveArtifacts artifacts: 'binaries/*', fingerprint: true
             }
         }
 

@@ -1,17 +1,17 @@
 variables:
   PROJECT_NAME: gitmessages
   PROJECT_ORG: apimgr
+  INTERNAL_NAME: gitmessages
   CGO_ENABLED: "0"
   GOFLAGS: "-buildvcs=false"
   GIT_DEPTH: "0"
   BUILD_IMAGE: "casjaysdev/go:latest"
-  GOCACHE: "$CI_PROJECT_DIR/.cache/go-build"
-  GOMODCACHE: "$CI_PROJECT_DIR/.cache/go-mod"
 
 stages:
+  - lint
+  - security
   - build
   - test
-  - security
   - package
   - release
   - docker
@@ -20,18 +20,25 @@ workflow:
   auto_cancel:
     on_new_commit: interruptible
 
-cache:
-  key: "$CI_PROJECT_PATH_SLUG-$CI_COMMIT_REF_SLUG"
-  paths:
-    - .cache/go-build/
-    - .cache/go-mod/
-
 default:
   interruptible: true
 
 .go-job:
   image: "$BUILD_IMAGE"
   before_script:
+    - |
+      TMP_ROOT="${TMPDIR:-$HOME/.local/tmp}"
+      case "$TMP_ROOT" in /*) ;; *) TMP_ROOT="$CI_PROJECT_DIR/$TMP_ROOT" ;; esac
+      PROJECT_TMP_DIR="$(realpath -m "$TMP_ROOT/$PROJECT_ORG/$INTERNAL_NAME")"
+      CI_ROOT="$(realpath -m "$CI_PROJECT_DIR")"
+      case "$PROJECT_TMP_DIR" in
+        "$CI_ROOT"|"$CI_ROOT"/*) echo 'Project temp directory resolves inside the checkout.' >&2; exit 1 ;;
+      esac
+      export PROJECT_TMP_DIR
+      export TMPDIR="$PROJECT_TMP_DIR/runs"
+      export GOCACHE="$PROJECT_TMP_DIR/go/build"
+      export GOMODCACHE="$PROJECT_TMP_DIR/go/mod"
+      mkdir -p "$TMPDIR" "$GOCACHE" "$GOMODCACHE"
     - export COMMIT_ID="$(git rev-parse --short=7 HEAD)"
     - export BUILD_EPOCH="$(date -u +%s)"
     - export BUILD_DATE="$(date -u -d "@$BUILD_EPOCH" +%Y-%m-%dT%H:%M:%SZ)"
@@ -50,7 +57,7 @@ build:
 
 lint:
   extends: .go-job
-  stage: test
+  stage: lint
   script:
     - go vet ./...
     - staticcheck ./...
@@ -59,11 +66,17 @@ test:
   extends: .go-job
   stage: test
   script:
-    - mkdir -p "$CI_PROJECT_DIR/.tmp"
-    - COVDIR="$(mktemp -d "$CI_PROJECT_DIR/.tmp/coverage-XXXXXX")"
-    - go test -p 1 -cover -coverprofile="$COVDIR/coverage.out" ./...
-    - PCT="$(go tool cover -func="$COVDIR/coverage.out" | awk '/^total:/ {gsub("%", "", $3); print int($3)}')"
-    - test "$PCT" -ge 60 || { echo "ERROR: coverage ${PCT}% is below 60%"; exit 1; }
+    - |
+      set -eu
+      COVDIR="$(mktemp -d "$PROJECT_TMP_DIR/runs/${PROJECT_NAME}-XXXXXX")"
+      trap 'status=$?; trap - EXIT INT TERM; if [ -d "$COVDIR" ] && ! rm -r -- "$COVDIR"; then status=1; fi; exit "$status"' EXIT INT TERM
+      mkdir -p "$COVDIR/data"
+      TMPDIR="$COVDIR" go test -p 1 -cover ./... -args -test.gocoverdir="$COVDIR/data"
+      go tool covdata textfmt -i="$COVDIR/data" -o="$COVDIR/coverage.out"
+      TOTAL="$(go tool cover -func="$COVDIR/coverage.out" | awk '/^total:/ {print $3}')"
+      printf 'total: %s\n' "$TOTAL"
+      PCT="${TOTAL%%%}"
+      test "$PCT" -ge 60 || { echo "ERROR: coverage ${PCT}% is below 60%"; exit 1; }
   coverage: '/^total:.*\s([0-9]+\.[0-9]+)%/'
 
 secret-scan:
@@ -81,6 +94,30 @@ secret-scan:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH'
     - if: '$CI_COMMIT_TAG'
+
+workflow-policy:
+  stage: security
+  image: "$BUILD_IMAGE"
+  script:
+    - |
+      bad=$(grep -RnE '^[[:space:]]*uses:' .github/ .gitea/ .forgejo/ 2>/dev/null | grep -vE '@[0-9a-f]{40}([[:space:]]|$)' || true)
+      if [ -n "$bad" ]; then echo "unpinned actions found:"; echo "$bad"; exit 1; fi
+      files=$(ls .gitlab-ci.yml .gitlab/*.yml 2>/dev/null || true)
+      bad=$(awk '
+        function ind(s) { match(s, /^ */); return RLENGTH }
+        function chk(r) {
+          gsub("[^-A-Za-z0-9._/:@$]", "", r)
+          if (r != "" && r != "$BUILD_IMAGE" && r != "casjaysdev/go:latest" && r !~ /@sha256:[0-9a-f]+$/) print FILENAME ":" FNR ": " r
+        }
+        { sub(/[[:space:]]+#.*$/, "") }
+        /^[[:space:]]*$/ { next }
+        blk && (ind($0) < bi || (ind($0) == bi && $0 !~ /^[[:space:]]*- /)) { blk = 0 }
+        /^[[:space:]]*(image|services):[[:space:]]*$/ { blk = 1; bi = ind($0); next }
+        /^[[:space:]]*image:[[:space:]]*[^[:space:]]/ { r = $0; sub(/^[[:space:]]*image:[[:space:]]*/, "", r); chk(r); next }
+        blk && /^[[:space:]]*(- )?(name|image):[[:space:]]*[^[:space:]]/ { r = $0; sub(/^[[:space:]]*(- )?(name|image):[[:space:]]*/, "", r); chk(r); next }
+        blk && /^[[:space:]]*- [^[:space:]]+[[:space:]]*$/ { r = $0; sub(/^[[:space:]]*- /, "", r); chk(r) }
+      ' $files)
+      if [ -n "$bad" ]; then echo "unpinned images found:"; echo "$bad"; exit 1; fi
 
 vuln-scan:
   extends: .go-job
@@ -103,27 +140,27 @@ vuln-scan:
         *) echo "Unknown release channel: $RELEASE_CHANNEL" >&2; exit 2 ;;
       esac
       export VERSION
-      printf 'RELEASE_VERSION=%s\n' "$VERSION" > release.env
+      mkdir -p binaries
+      printf 'RELEASE_VERSION=%s\n' "$VERSION" > binaries/release.env
       LDFLAGS="-s -w -X main.Version=$VERSION -X main.CommitID=$COMMIT_ID -X main.BuildEpoch=$BUILD_EPOCH -X main.OfficialSite=$OFFICIAL_SITE"
-      mkdir -p dist
       for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64 freebsd/amd64 freebsd/arm64; do
-        GOOS="${target%/*}" GOARCH="${target#*/}" CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags "$LDFLAGS" -o "dist/${PROJECT_NAME}-${target%/*}-${target#*/}$( [ "${target%/*}" = windows ] && printf '.exe' )" ./src
-        GOOS="${target%/*}" GOARCH="${target#*/}" CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags "$LDFLAGS" -o "dist/${PROJECT_NAME}-cli-${target%/*}-${target#*/}$( [ "${target%/*}" = windows ] && printf '.exe' )" ./src/client
+        GOOS="${target%/*}" GOARCH="${target#*/}" CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags "$LDFLAGS" -o "binaries/${PROJECT_NAME}-${target%/*}-${target#*/}$( [ "${target%/*}" = windows ] && printf '.exe' )" ./src
+        GOOS="${target%/*}" GOARCH="${target#*/}" CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags "$LDFLAGS" -o "binaries/${PROJECT_NAME}-cli-${target%/*}-${target#*/}$( [ "${target%/*}" = windows ] && printf '.exe' )" ./src/client
         if [ "${target%/*}" != freebsd ]; then
-          GOOS="${target%/*}" GOARCH="${target#*/}" CGO_ENABLED=0 go build -tags gui -buildvcs=false -trimpath -ldflags "$LDFLAGS" -o "dist/${PROJECT_NAME}-cli-gui-${target%/*}-${target#*/}$( [ "${target%/*}" = windows ] && printf '.exe' )" ./src/client
+          GOOS="${target%/*}" GOARCH="${target#*/}" CGO_ENABLED=0 go build -tags gui -buildvcs=false -trimpath -ldflags "$LDFLAGS" -o "binaries/${PROJECT_NAME}-cli-gui-${target%/*}-${target#*/}$( [ "${target%/*}" = windows ] && printf '.exe' )" ./src/client
         fi
       done
-      printf '%s\n' "$VERSION" > dist/version.txt
-      cyclonedx-gomod mod -json -output "dist/${PROJECT_NAME}-${VERSION}-sbom.cdx.json"
-      tar --exclude='.git' --exclude='./dist' -czf "dist/${PROJECT_NAME}-${VERSION}-source.tar.gz" .
-      cd dist
-      sha256sum gitmessages-* > sha256.txt
-      sha512sum gitmessages-* > sha512.txt
+      printf '%s\n' "$VERSION" > binaries/version.txt
+      cyclonedx-gomod mod -json -output "binaries/${PROJECT_NAME}-${VERSION}-sbom.cdx.json"
+      tar --exclude='.git' --exclude='./binaries' -czf "binaries/${PROJECT_NAME}-${VERSION}-source.tar.gz" .
+      cd binaries
+      find . -maxdepth 1 -type f ! -name release.env ! -name sha256.txt ! -name sha512.txt -printf '%f\n' | sort | xargs sha256sum > sha256.txt
+      find . -maxdepth 1 -type f ! -name release.env ! -name sha256.txt ! -name sha512.txt -printf '%f\n' | sort | xargs sha512sum > sha512.txt
   artifacts:
     paths:
-      - dist/
+      - binaries/
     reports:
-      dotenv: release.env
+      dotenv: binaries/release.env
     expire_in: 1 week
 
 build:release:
@@ -154,10 +191,11 @@ sbom:ci:
   extends: .go-job
   stage: package
   script:
-    - cyclonedx-gomod mod -json -output "${PROJECT_NAME}-${CI_COMMIT_SHA:0:7}-sbom.cdx.json"
+    - mkdir -p binaries
+    - cyclonedx-gomod mod -json -output "binaries/${PROJECT_NAME}-${CI_COMMIT_SHA:0:7}-sbom.cdx.json"
   artifacts:
     paths:
-      - "${PROJECT_NAME}-*-sbom.cdx.json"
+      - "binaries/${PROJECT_NAME}-*-sbom.cdx.json"
     expire_in: 1 week
 
 release:stable:
@@ -175,7 +213,7 @@ release:stable:
     assets:
       links:
         - name: "Release assets (binaries, SBOM, source archive, checksums)"
-          url: "$CI_PROJECT_URL/-/jobs/artifacts/$CI_COMMIT_SHA/browse/dist?job=build:release"
+          url: "$CI_PROJECT_URL/-/jobs/artifacts/$CI_COMMIT_SHA/browse/binaries?job=build:release"
   rules:
     - if: '$CI_COMMIT_TAG =~ /^v?\d+\.\d+\.\d+/'
 
@@ -194,7 +232,7 @@ release:beta:
     assets:
       links:
         - name: "Release assets (binaries, SBOM, source archive, checksums)"
-          url: "$CI_PROJECT_URL/-/jobs/artifacts/$CI_COMMIT_SHA/browse/dist?job=build:beta"
+          url: "$CI_PROJECT_URL/-/jobs/artifacts/$CI_COMMIT_SHA/browse/binaries?job=build:beta"
   rules:
     - if: '$CI_COMMIT_TAG =~ /-beta$/'
 
@@ -216,7 +254,7 @@ release:devel:
     assets:
       links:
         - name: "Release assets (binaries, SBOM, source archive, checksums)"
-          url: "$CI_PROJECT_URL/-/jobs/artifacts/$CI_COMMIT_SHA/browse/dist?job=build:devel"
+          url: "$CI_PROJECT_URL/-/jobs/artifacts/$CI_COMMIT_SHA/browse/binaries?job=build:devel"
   rules:
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_KIND == "devel"'
     - if: '$CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH == "master"'

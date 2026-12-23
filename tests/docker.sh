@@ -23,6 +23,7 @@ trap cleanup EXIT INT TERM
 MODULE_CACHE=${GO_CACHE:-$PROJECT_TMP_DIR/go/mod}
 BUILD_CACHE=${GO_BUILD:-$PROJECT_TMP_DIR/go/build}
 mkdir -p "$TEST_TMP_DIR/source" "$TEST_TMP_DIR/binaries" "$MODULE_CACHE" "$BUILD_CACHE"
+mkdir -p "$TEST_TMP_DIR/container-runtime"
 random_suffix() { printf '%04x%04x' "$RANDOM" "$RANDOM"; }
 tar -C "$PROJECT_DIR" --exclude=.git --exclude=binaries --exclude=releases -cf - . | tar -C "$TEST_TMP_DIR/source" -xf -
 
@@ -47,6 +48,7 @@ timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck \
   -e PROJECT_ORG="$PROJECT_ORG" \
   -e INTERNAL_NAME="$INTERNAL_NAME" \
   -v "$TEST_TMP_DIR/binaries:/app:ro" \
+  -v "$TEST_TMP_DIR/container-runtime:/project-temp" \
   alpine:latest sh -s <<'CONTAINER_TEST'
 set -eu
 apk add --no-cache bash ca-certificates curl file jq tor i2pd tzdata
@@ -64,10 +66,9 @@ echo '=== Binary version and help ==='
 file "$server" | grep -F 'statically linked'
 
 echo '=== Server and route coverage ==='
-mkdir -p "${TMPDIR:-/tmp}/${PROJECT_ORG}"
-test_dir=$(mktemp -d "${TMPDIR:-/tmp}/${PROJECT_ORG}/${PROJECT_NAME}-XXXXXX")
+test_dir=/project-temp
 chmod 0700 "$test_dir"
-trap 'if [ -n "${server_pid:-}" ]; then kill -TERM "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; fi; rm -rf "$test_dir"' EXIT
+trap 'if [ -n "${server_pid:-}" ]; then kill -TERM "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; fi' EXIT
 "$server" --config "$test_dir/config" --port 64580 --address 127.0.0.1 >"$test_dir/server.log" 2>&1 &
 server_pid=$!
 base=http://127.0.0.1:64580

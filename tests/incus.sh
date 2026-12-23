@@ -87,7 +87,18 @@ wait_for() { local attempts=$1; shift; local i; for ((i=0; i<attempts; i++)); do
 config_file="/etc/${INTERNAL_ORG}/${INTERNAL_NAME}/server.yml"
 data_root="/var/lib/${INTERNAL_ORG}/${INTERNAL_NAME}"
 config_root="/etc/${INTERNAL_ORG}/${INTERNAL_NAME}"
-port() { sed -n 's/^    port:[[:space:]]*"\{0,1\}\([0-9][0-9]*\).*/\1/p' "$config_file" 2>/dev/null | head -1; }
+port() {
+  awk '
+    $0 == "server:" { in_server = 1; next }
+    in_server && /^[^[:space:]]/ { in_server = 0 }
+    in_server && /^[[:space:]]+port:/ {
+      sub(/^[[:space:]]+port:[[:space:]]*"?/, "")
+      sub(/"?[[:space:]]*(#.*)?$/, "")
+      print
+      exit
+    }
+  ' "$config_file" 2>/dev/null
+}
 api() { printf 'http://127.0.0.1:%s/api/v1/server/healthz' "$(port)"; }
 healthz() { curl -q -LSsf --max-time 10 -H 'Accept: application/json' "$(api)"; }
 healthz_up() { healthz | jq -e '.status' >/dev/null; }
@@ -144,11 +155,11 @@ run_overlay_checks() {
   check 'I2P defaults off in a system container' test "$(overlay i2p enabled)" = false
   check 'I2P status disabled by default' test "$(overlay i2p status)" = disabled
   check 'I2P check omitted by default' test "$(healthz | jq '(.checks | has("i2p"))')" = false
-  mkdir -p "$config_root/yaml.d"
-  printf 'server:\n  i2p:\n    enabled: true\n' > "$config_root/yaml.d/50-i2p.yml"
-  chown "$INTERNAL_NAME:$INTERNAL_NAME" "$config_root/yaml.d" "$config_root/yaml.d/50-i2p.yml"
-  chmod 0700 "$config_root/yaml.d"
-  chmod 0600 "$config_root/yaml.d/50-i2p.yml"
+  mkdir -p "$config_root/server.d"
+  printf 'server:\n  i2p:\n    enabled: true\n' > "$config_root/server.d/50-i2p.yml"
+  chown "$INTERNAL_NAME:$INTERNAL_NAME" "$config_root/server.d" "$config_root/server.d/50-i2p.yml"
+  chmod 0700 "$config_root/server.d"
+  chmod 0600 "$config_root/server.d/50-i2p.yml"
   "$PROJECT_NAME" --service restart
   check 'I2P enabled from drop-in' wait_for 60 i2p_enabled
   check 'I2P provider is i2pd' test "$(overlay i2p provider)" = i2pd
@@ -165,14 +176,14 @@ run_overlay_checks() {
     printf 'SKIP: I2P bootstrap unavailable; current status=%s\n' "$(overlay i2p status)"
   fi
   if healthz | grep -Eq '/(etc|var|home|config|data)/'; then fail 'health response leaks a filesystem path'; else pass 'health response has no filesystem path'; fi
-  printf 'server:\n  i2p:\n    enabled: false\n' > "$config_root/yaml.d/50-i2p.yml"
-  chown "$INTERNAL_NAME:$INTERNAL_NAME" "$config_root/yaml.d/50-i2p.yml"
-  chmod 0600 "$config_root/yaml.d/50-i2p.yml"
+  printf 'server:\n  i2p:\n    enabled: false\n' > "$config_root/server.d/50-i2p.yml"
+  chown "$INTERNAL_NAME:$INTERNAL_NAME" "$config_root/server.d/50-i2p.yml"
+  chmod 0600 "$config_root/server.d/50-i2p.yml"
   "$PROJECT_NAME" --service restart
   check 'I2P opt-out takes effect' wait_for 60 i2p_disabled
   check 'I2P status disabled after opt-out' test "$(overlay i2p status)" = disabled
   check 'I2P health check omitted after opt-out' test "$(healthz | jq '(.checks | has("i2p"))')" = false
-  rm -f "$config_root/yaml.d/50-i2p.yml"
+  rm -f "$config_root/server.d/50-i2p.yml"
   "$PROJECT_NAME" --service restart
   check 'I2P returns to host default' wait_for 60 healthz_up
   mapfile -t i2pd_bins < <(type -aP i2pd | while IFS= read -r binary; do readlink -f "$binary"; done | sort -u)
@@ -204,11 +215,11 @@ if [[ $PHASE == initial ]]; then
   printf '=== %s service install ===\n' "$INIT_MODE"
   "$PROJECT_NAME" --service --install
   # Incus shares the host volume, so keep host disk pressure out of service lifecycle checks.
-  mkdir -p "$config_root/yaml.d"
-  printf 'server:\n  maintenance:\n    cleanup:\n      disk_threshold: 100\n' > "$config_root/yaml.d/01-incus-test-environment.yml"
-  chown "$INTERNAL_NAME:$INTERNAL_NAME" "$config_root/yaml.d" "$config_root/yaml.d/01-incus-test-environment.yml"
-  chmod 0700 "$config_root/yaml.d"
-  chmod 0600 "$config_root/yaml.d/01-incus-test-environment.yml"
+  mkdir -p "$config_root/server.d"
+  printf 'server:\n  maintenance:\n    cleanup:\n      disk_threshold: 100\n' > "$config_root/server.d/01-incus-test-environment.yml"
+  chown "$INTERNAL_NAME:$INTERNAL_NAME" "$config_root/server.d" "$config_root/server.d/01-incus-test-environment.yml"
+  chmod 0700 "$config_root/server.d"
+  chmod 0600 "$config_root/server.d/01-incus-test-environment.yml"
   "$PROJECT_NAME" --service restart
   check 'service definition installed' test -f "$unit_file"
   if [[ $INIT_MODE == openrc ]]; then
@@ -315,7 +326,18 @@ remote() {
 
 run_client_tests() {
   local instance=$1 server_port client_bin="/usr/local/bin/${project_name}-cli"
-  server_port=$(incus_exec "$instance" -- sed -n 's/^    port: "\{0,1\}\([0-9][0-9]*\).*/\1/p' "/etc/$internal_org/$internal_name/server.yml" | head -1)
+  # The AWK program is a literal remote script and must not expand locally.
+  # shellcheck disable=SC2016
+  server_port=$(incus_exec "$instance" -- awk '
+    $0 == "server:" { in_server = 1; next }
+    in_server && /^[^[:space:]]/ { in_server = 0 }
+    in_server && /^[[:space:]]+port:/ {
+      sub(/^[[:space:]]+port:[[:space:]]*"?/, "")
+      sub(/"?[[:space:]]*(#.*)?$/, "")
+      print
+      exit
+    }
+  ' "/etc/$internal_org/$internal_name/server.yml")
   if [[ -z $server_port ]]; then
     printf 'FAIL: could not discover the system-container server port\n' >&2
     return 1
